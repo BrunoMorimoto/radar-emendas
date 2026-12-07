@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import polars as pl
 
 logger = logging.getLogger(__name__)
 
@@ -73,3 +74,18 @@ class DuckDBManager:
         with self.connect(read_only=read_only) as conn:
             cursor = conn.execute(sql, params or [])
             return cursor.fetchall()
+
+    def query_polars(
+        self,
+        sql: str,
+        params: list[Any] | tuple[Any, ...] | None = None,
+        *,
+        read_only: bool = True,
+    ) -> pl.DataFrame:
+        """Execute a parameterized SQL query and return a Polars DataFrame."""
+        with self.connect(read_only=read_only) as conn:
+            relation = conn.sql(sql, params=params) if params else conn.sql(sql)
+            arrow_table = relation.to_arrow_table()
+            result = pl.from_arrow(arrow_table)
+            assert isinstance(result, pl.DataFrame)
+            return result
