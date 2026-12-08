@@ -67,11 +67,10 @@ def build_wave2_marts(settings: Settings) -> dict[str, int]:
                 if has_dim_muni
                 else ""
             )
-            muni_cols = (
-                "m.municipality_name, m.region,"
-                if has_dim_muni
-                else "NULL::VARCHAR AS municipality_name, NULL::VARCHAR AS region,"
+            muni_name_col = (
+                "m.municipality_name," if has_dim_muni else "NULL::VARCHAR AS municipality_name,"
             )
+            region_col = "m.region," if has_dim_muni else "NULL::VARCHAR AS region,"
             workplan_parts.append(
                 f"""
                 SELECT
@@ -83,8 +82,9 @@ def build_wave2_marts(settings: Settings) -> dict[str, int]:
                     w.author_name_norm,
                     w.beneficiary_cnpj,
                     w.ibge_code,
-                    {muni_cols}
+                    {muni_name_col}
                     w.uf,
+                    {region_col}
                     w.workplan_status,
                     NULL::INTEGER AS execution_months,
                     FALSE AS has_delay_justification,
@@ -148,7 +148,7 @@ def build_wave2_marts(settings: Settings) -> dict[str, int]:
             )
 
         if workplan_parts:
-            union_sql = " UNION ALL ".join(workplan_parts)
+            union_sql = " UNION ALL BY NAME ".join(workplan_parts)
             conn.execute(f"CREATE OR REPLACE TABLE marts.fct_workplans_unified AS {union_sql}")
             cnt_row = conn.execute("SELECT COUNT(*) FROM marts.fct_workplans_unified").fetchone()
             loaded["marts.fct_workplans_unified"] = int(cnt_row[0]) if cnt_row else 0

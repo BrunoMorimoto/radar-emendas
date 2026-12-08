@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 import polars as pl
 
 from radar_emendas.processing.normalization import (
@@ -9,6 +11,8 @@ from radar_emendas.processing.normalization import (
     normalize_text,
     strip_honorific_titles,
 )
+
+_IGNORED_TOKENS: frozenset[str] = frozenset({"DA", "DE", "DO", "DAS", "DOS", "E"})
 
 
 def _register_lookup(
@@ -18,6 +22,36 @@ def _register_lookup(
 ) -> None:
     if key and key not in mapping:
         mapping[key] = canonical_candidate
+
+
+def _meaningful_tokens(name: str) -> list[str]:
+    return [
+        tok
+        for tok in normalize_text(name).split()
+        if len(tok) >= 3 and tok not in _IGNORED_TOKENS
+    ]
+
+
+def _unique_token_subset_match(
+    stripped_author: str,
+    token_index: dict[str, set[str]],
+) -> str | None:
+    tokens = _meaningful_tokens(stripped_author)
+    if len(tokens) < 2:
+        return None
+    postings = [token_index.get(tok) for tok in tokens]
+    if any(p is None for p in postings):
+        return None
+    sets = [p for p in postings if p is not None]
+    sets.sort(key=len)
+    candidates = set(sets[0])
+    for other in sets[1:]:
+        candidates &= other
+        if not candidates:
+            return None
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    return None
 
 
 def resolve_authors_to_tse(
@@ -44,6 +78,8 @@ def resolve_authors_to_tse(
 
     exact_lookup: dict[str, str] = {}
     stripped_lookup: dict[str, str] = {}
+    token_index: dict[str, set[str]] = defaultdict(set)
+
     for row in tse_candidates_df.iter_rows(named=True):
         cand = normalize_text(row.get("candidate_name_norm"))
         ballot = normalize_text(row.get("ballot_name_norm"))
@@ -53,6 +89,8 @@ def resolve_authors_to_tse(
         _register_lookup(exact_lookup, ballot, cand)
         _register_lookup(stripped_lookup, strip_honorific_titles(cand), cand)
         _register_lookup(stripped_lookup, strip_honorific_titles(ballot), cand)
+        for tok in set(_meaningful_tokens(cand) + _meaningful_tokens(ballot)):
+            token_index[tok].add(cand)
 
     parl_to_full: dict[str, str] = {}
     if parliamentarians_df is not None and not parliamentarians_df.is_empty():
@@ -128,6 +166,20 @@ def resolve_authors_to_tse(
                     "author_matched_tse": True,
                     "match_confidence": 0.90,
                     "match_method": "title_stripped",
+                }
+            )
+            continue
+
+        unique_subset = _unique_token_subset_match(stripped_author, token_index)
+        if unique_subset:
+            resolved_rows.append(
+                {
+                    "author_name_norm": author_norm,
+                    "author_type": "individual",
+                    "matched_tse_name": unique_subset,
+                    "author_matched_tse": True,
+                    "match_confidence": 0.85,
+                    "match_method": "token_subset_unique",
                 }
             )
             continue

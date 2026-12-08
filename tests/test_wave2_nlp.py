@@ -18,7 +18,9 @@ from radar_emendas.modeling.nlp import (
     detect_unit_price_dispersion,
     extract_unit_quantity,
     score_workplan_text,
+    score_workplans_dataframe,
 )
+from radar_emendas.processing.database import DuckDBManager
 from radar_emendas.processing.marts import build_wave1_marts
 from radar_emendas.processing.marts_wave2 import build_wave2_marts
 from radar_emendas.processing.quality import CheckStatus, run_data_quality_checks
@@ -58,8 +60,16 @@ def test_unit_price_dispersion_flags_outlier_within_cohort() -> None:
             "object_text": f"Aquisição de 1 ambulância tipo A lote {i}",
             "implied_unit_price_brl": 320_000.0 + (i * 10_000.0),
         }
-        for i in range(11)
+        for i in range(10)
     ]
+    rows.append(
+        {
+            "fiscal_year": 2024,
+            "extracted_unit": "veiculo_ambulancia",
+            "object_text": "Aquisição de 1 ambulância tipo A muito barata",
+            "implied_unit_price_brl": 100.0,
+        }
+    )
     rows.append(
         {
             "fiscal_year": 2024,
@@ -73,6 +83,41 @@ def test_unit_price_dispersion_flags_outlier_within_cohort() -> None:
     outliers = scored.filter(pl.col("is_unit_price_outlier"))
     assert outliers.height == 1
     assert outliers["implied_unit_price_brl"].to_list() == [9_500_000.0]
+    assert outliers["unit_price_tail"].to_list() == ["high"]
+    low_row = scored.filter(pl.col("implied_unit_price_brl") == 100.0)
+    assert low_row["is_unit_price_outlier"].to_list() == [False]
+    assert low_row["unit_price_tail"].to_list() == ["low"]
+
+    # Identical prices must not explode z-scores due to MAD floor
+    identical = pl.DataFrame(
+        [
+            {
+                "fiscal_year": 2024,
+                "extracted_unit": "km",
+                "object_text": "Pavimentação de 1 km",
+                "implied_unit_price_brl": 500_000.0,
+            }
+            for _ in range(6)
+        ]
+    )
+    ident_scored = detect_unit_price_dispersion(identical, min_cluster_size=5)
+    assert ident_scored.filter(pl.col("is_unit_price_outlier")).height == 0
+
+    # Placeholder CGU message must be detected separately from generic vague phrases
+    ph_df = score_workplans_dataframe(
+        pl.DataFrame(
+            {
+                "workplan_key": ["P1"],
+                "object_text": [
+                    "Esse Plano de Trabalho possui mais de um executor e objeto. "
+                    "Consulte o Transferegov.br para acessar todos."
+                ],
+                "amount_brl": [100_000.0],
+            }
+        )
+    )
+    assert ph_df["is_placeholder_text"].to_list() == [True]
+    assert ph_df["generic_phrase_detected"].to_list() == [False]
 
 
 def test_wave2_connectors_mocked_and_pncp_204(tmp_path: Path) -> None:
@@ -272,6 +317,11 @@ def test_wave2_end_to_end_pipeline_and_quality(tmp_path: Path) -> None:
     assert w2_marts["marts.fct_workplans_unified"] == 2
     assert w2_marts["marts.fct_pncp_contracts"] == 1
 
+    uf_rows = DuckDBManager(settings.duckdb_path).query_fetchall(
+        "SELECT DISTINCT uf FROM marts.fct_workplans_unified"
+    )
+    assert {r[0] for r in uf_rows} == {"RO"}
+
     w2_feats = run_wave2_nlp_pipeline(settings)
     assert w2_feats["features.workplan_nlp_scored"] == 2
     assert w2_feats["features.municipality_workplan_quality"] == 2
@@ -279,6 +329,7 @@ def test_wave2_end_to_end_pipeline_and_quality(tmp_path: Path) -> None:
 
     report = run_data_quality_checks(settings, persist=False)
     checks_by_id = {c.check_id: c for c in report.checks}
+    assert checks_by_id["workplan_uf_validity"].status == CheckStatus.PASS
     assert checks_by_id["workplan_text_coverage"].status == CheckStatus.PASS
     assert checks_by_id["workplan_nlp_score_domain"].status == CheckStatus.PASS
     assert checks_by_id["pncp_contracts_loaded"].status == CheckStatus.PASS

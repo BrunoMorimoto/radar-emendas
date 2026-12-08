@@ -57,7 +57,9 @@ def run_wave2_nlp_pipeline(settings: Settings) -> dict[str, int]:
 
         muni_wp = (
             scored_wp.filter(
-                pl.col("ibge_code").is_not_null() & pl.col("fiscal_year").is_not_null()
+                pl.col("ibge_code").is_not_null()
+                & pl.col("fiscal_year").is_not_null()
+                & ~pl.col("is_placeholder_text").fill_null(False)
             )
             .group_by(["source_system", "fiscal_year", "ibge_code"])
             .agg(
@@ -89,6 +91,62 @@ def run_wave2_nlp_pipeline(settings: Settings) -> dict[str, int]:
                 [str(muni_wp_parquet)],
             )
         counts["features.municipality_workplan_quality"] = muni_wp.height
+
+        if _table_exists(db_manager, "features", "municipality_year_scored"):
+            risk_df = db_manager.query_polars(
+                """
+                WITH wp_agg AS (
+                    SELECT
+                        fiscal_year,
+                        ibge_code,
+                        SUM(workplans_count) AS workplans_count,
+                        ROUND(
+                            SUM(mean_specificity_score * workplans_count)
+                            / NULLIF(SUM(workplans_count), 0),
+                            3
+                        ) AS mean_specificity_score,
+                        ROUND(
+                            SUM(mean_vagueness_index * workplans_count)
+                            / NULLIF(SUM(workplans_count), 0),
+                            2
+                        ) AS mean_vagueness_index,
+                        ROUND(
+                            SUM(vague_workplan_share * workplans_count)
+                            / NULLIF(SUM(workplans_count), 0),
+                            4
+                        ) AS vague_workplan_share,
+                        ROUND(MAX(delayed_or_paralyzed_share), 4)
+                            AS max_delayed_or_paralyzed_share,
+                        SUM(unit_price_outliers_count) AS unit_price_outliers_count
+                    FROM features.municipality_workplan_quality
+                    GROUP BY fiscal_year, ibge_code
+                )
+                SELECT
+                    s.*,
+                    COALESCE(w.workplans_count, 0) AS workplans_count,
+                    w.mean_specificity_score,
+                    w.mean_vagueness_index,
+                    COALESCE(w.vague_workplan_share, 0.0) AS vague_workplan_share,
+                    COALESCE(w.max_delayed_or_paralyzed_share, 0.0)
+                        AS max_delayed_or_paralyzed_share,
+                    COALESCE(w.unit_price_outliers_count, 0) AS unit_price_outliers_count
+                FROM features.municipality_year_scored AS s
+                LEFT JOIN wp_agg AS w
+                    ON s.fiscal_year = w.fiscal_year
+                    AND s.ibge_code = w.ibge_code
+                """
+            )
+            risk_parquet = settings.features_dir / "municipality_risk_profile.parquet"
+            risk_df.write_parquet(risk_parquet)
+            with db_manager.connect() as conn:
+                conn.execute(
+                    """
+                    CREATE OR REPLACE TABLE features.municipality_risk_profile AS
+                    SELECT * FROM read_parquet(?)
+                    """,
+                    [str(risk_parquet)],
+                )
+            counts["features.municipality_risk_profile"] = risk_df.height
 
     if _table_exists(db_manager, "marts", "fct_pncp_contracts"):
         pncp_df = db_manager.query_polars("SELECT * FROM marts.fct_pncp_contracts")

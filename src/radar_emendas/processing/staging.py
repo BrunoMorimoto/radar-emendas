@@ -26,7 +26,16 @@ from radar_emendas.processing.normalization import (
 
 logger = logging.getLogger(__name__)
 
-_TARGET_TSE_OFFICES: frozenset[str] = frozenset({"DEPUTADO FEDERAL", "SENADOR"})
+_TARGET_TSE_OFFICES: frozenset[str] = frozenset(
+    {
+        "DEPUTADO FEDERAL",
+        "SENADOR",
+        "1O SUPLENTE",
+        "2O SUPLENTE",
+        "1 SUPLENTE",
+        "2 SUPLENTE",
+    }
+)
 
 
 def _first_present(record: Mapping[str, Any], keys: tuple[str, ...]) -> Any:

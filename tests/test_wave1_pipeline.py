@@ -66,12 +66,16 @@ def test_author_resolution_handles_titles_bridge_and_collectives() -> None:
             "candidate_name_norm": [
                 "CARLOS ALBERTO DA SILVA",
                 "MARIA OLIVEIRA SOUZA",
+                "MARIA FERREIRA SOUZA",
                 "JOAO PEDRO LIMA",
+                "JOSE ALBERTO MENDONCA PRIANTE",
             ],
             "ballot_name_norm": [
                 "CARLOS SILVA",
-                "MARIA OLIVEIRA",
+                "MARIA SOUZA",
+                "MARIA FERREIRA",
                 "JOAO LIMA",
+                "PRIANTE",
             ],
         }
     )
@@ -87,6 +91,8 @@ def test_author_resolution_handles_titles_bridge_and_collectives() -> None:
             "CARLOS SILVA",
             "DR CARLOS SILVA",
             "LIMA DA SILVA",
+            "JOSE PRIANTE",
+            "MARIA SOUZA",
             "BANCADA DO PARA",
             "AUTOR INEXISTENTE",
         ],
@@ -101,6 +107,9 @@ def test_author_resolution_handles_titles_bridge_and_collectives() -> None:
     assert by_author["DR CARLOS SILVA"]["matched_tse_name"] == "CARLOS ALBERTO DA SILVA"
     assert by_author["LIMA DA SILVA"]["match_method"] == "parliamentarian_bridge"
     assert by_author["LIMA DA SILVA"]["matched_tse_name"] == "JOAO PEDRO LIMA"
+    assert by_author["JOSE PRIANTE"]["match_method"] == "token_subset_unique"
+    assert by_author["JOSE PRIANTE"]["match_confidence"] == pytest.approx(0.85)
+    assert by_author["JOSE PRIANTE"]["matched_tse_name"] == "JOSE ALBERTO MENDONCA PRIANTE"
     assert by_author["BANCADA DO PARA"]["author_type"] == "collective"
     assert by_author["BANCADA DO PARA"]["author_matched_tse"] is False
     assert by_author["AUTOR INEXISTENTE"]["author_matched_tse"] is False
@@ -273,6 +282,7 @@ def _seed_raw_wave1_fixtures(raw_dir: Path) -> None:
         "SG_PARTIDO;QT_VOTOS_NOMINAIS_VALIDOS\n"
         "2022;DEPUTADO FEDERAL;RO;CIDADE TESTE 00;DEPUTADO ALPHA;DEPUTADO ALPHA;ABC;15000\n"
         "2022;SENADOR;BA;CIDADE TESTE 01;SENADOR BETA COMPLETO;SENADOR BETA;XYZ;22000\n"
+        "2022;1º SUPLENTE;BA;CIDADE TESTE 01;SUPLENTE GAMA;SUPLENTE GAMA;XYZ;22000\n"
         "2022;VEREADOR;RO;CIDADE TESTE 00;IGNORAR VEREADOR;IGNORAR;ABC;500\n"
     )
     with zipfile.ZipFile(tse_dir / "votacao_candidato_munzona_2022.zip", "w") as zf:
@@ -290,7 +300,7 @@ def test_wave1_end_to_end_pipeline_and_analytics(tmp_path: Path) -> None:
     assert staging_counts["emendas_pix"] == 18
     assert staging_counts["cgu_amendments"] == 1
     assert staging_counts["cgu_favorecidos"] == 1
-    assert staging_counts["tse_votes_municipality"] == 2  # Vereador filtered out
+    assert staging_counts["tse_votes_municipality"] == 3  # Vereador filtered out, 1o Suplente kept
 
     mart_counts = build_wave1_marts(settings)
     assert mart_counts["marts.dim_municipalities"] == 18

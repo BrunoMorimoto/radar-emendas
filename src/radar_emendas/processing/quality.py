@@ -572,6 +572,27 @@ def _check_output_model_reliability(db_manager: DuckDBManager) -> list[QualityCh
 
 def _check_wave2_nlp_quality(db_manager: DuckDBManager) -> list[QualityCheckResult]:
     checks: list[QualityCheckResult] = []
+    if _table_exists(db_manager, "marts", "fct_workplans_unified"):
+        bad_uf_cnt = int(
+            _scalar(
+                db_manager,
+                "SELECT COUNT(*) FROM marts.fct_workplans_unified "
+                "WHERE uf IS NOT NULL AND LENGTH(TRIM(uf)) <> 2",
+            )
+            or 0
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="workplan_uf_validity",
+                layer="marts",
+                name="Validade da sigla UF (2 caracteres) nos planos de trabalho",
+                status=CheckStatus.PASS if bad_uf_cnt == 0 else CheckStatus.FAIL,
+                metric_value=float(bad_uf_cnt),
+                threshold="== 0 UFs inválidas",
+                details=f"{bad_uf_cnt} registro(s) com UF diferente de 2 caracteres.",
+            )
+        )
+
     if _table_exists(db_manager, "features", "workplan_nlp_scored"):
         row = db_manager.query_fetchall(
             """

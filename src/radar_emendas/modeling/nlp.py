@@ -64,6 +64,13 @@ _THEME_TAXONOMY: tuple[tuple[str, tuple[str, ...]], ...] = (
             "RODOVIA",
             "PONTE",
             "INFRAESTRUTURA",
+            "INFRAINSTRUTURA",
+            "OBRAS E INSTALACOES",
+            "OBRAS DE INFRA",
+            "CONSTRUCAO",
+            "REFORMA",
+            "AMPLIACAO",
+            "MOBILIDADE",
             "ILUMINACAO PUBLICA",
             "SANEAMENTO",
             "REDE DE AGUA",
@@ -125,7 +132,49 @@ _THEME_TAXONOMY: tuple[tuple[str, tuple[str, ...]], ...] = (
             "PRACA",
             "PARQUE",
             "LAZER",
+        ),
+    ),
+    (
+        "turismo_cultura",
+        (
+            "TURISMO",
             "CULTURA",
+            "EVENTO",
+            "FESTIVAL",
+            "PATRIMONIO",
+            "MUSEU",
+            "TEATRO",
+        ),
+    ),
+    (
+        "meio_ambiente_animal",
+        (
+            "MEIO AMBIENTE",
+            "ESTERILIZACAO",
+            "CAES E GATOS",
+            "CASTRACAO",
+            "RESIDUOS",
+            "COLETA SELETIVA",
+            "SUSTENTABILIDADE",
+            "ARBORIZACAO",
+        ),
+    ),
+    (
+        "habitacao",
+        (
+            "HABITACAO",
+            "MORADIA",
+            "CASAS POPULARES",
+            "REGULARIZACAO FUNDIARIA",
+        ),
+    ),
+    (
+        "equipamentos_veiculos",
+        (
+            "AQUISICAO DE VEICULO",
+            "AQUISICAO DE EQUIPAMENTO",
+            "MOBILIARIO",
+            "MAQUINARIO",
         ),
     ),
     (
@@ -172,10 +221,15 @@ _COST_BREAKDOWN_RE = re.compile(
 _TIMELINE_RE = re.compile(
     r"\b(\d+\s*(?:MES|MESES|DIAS?|ANOS?)|PRAZO|CRONOGRAMA|EXERCICIO|202[0-9]|BIMESTRE|SEMESTRE)\b"
 )
+_PLACEHOLDER_TEXT_RE = re.compile(
+    r"(POSSUI MAIS DE UM EXECUTOR E OBJETO|CONSULTE O TRANSFEREGOV)"
+)
 _GENERIC_PHRASE_RE = re.compile(
     r"(GESTAO MUNICIPAL|DESPESAS CORRENTES|MANUTENCAO DAS ATIVIDADES|"
     r"SERVICOS DIVERSOS|OUTROS SERVICOS|FORNECIMENTO DE MATERIAIS PARA GESTAO|"
-    r"APOIO A GESTAO|CUSTEIO GERAL|DESPESAS DE CUSTEIO|ATENDIMENTO A POPULACAO)"
+    r"APOIO A GESTAO|CUSTEIO GERAL|DESPESAS DE CUSTEIO|ATENDIMENTO A POPULACAO|"
+    r"DE ACORDO COM O PLANO DE TRABALHO PROPOSTO|"
+    r"EXECUCAO DA EMENDA DE TRANSFERENCIA ESPECIAL|INVESTIMENTO AO MUNICIPIO)"
 )
 
 _UNIT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -290,6 +344,7 @@ def score_workplans_dataframe(
             pl.lit(False).alias("has_specific_location"),
             pl.lit(False).alias("has_unit_cost_breakdown"),
             pl.lit(False).alias("has_timeline"),
+            pl.lit(False).alias("is_placeholder_text"),
             pl.lit(True).alias("generic_phrase_detected"),
             pl.lit(0.0, dtype=pl.Float64).alias("specificity_score"),
             pl.lit(100.0, dtype=pl.Float64).alias("vagueness_index"),
@@ -304,6 +359,8 @@ def score_workplans_dataframe(
     for row in df.iter_rows(named=True):
         item_id = str(row.get(id_col) or "")
         text = row.get(text_col)
+        norm_text = normalize_text(text)
+        is_placeholder = bool(_PLACEHOLDER_TEXT_RE.search(norm_text)) if norm_text else False
         months = row.get(months_col) if has_months else None
         scored = score_workplan_text(item_id, text, execution_months=months)
         qty, unit = extract_unit_quantity(text)
@@ -311,13 +368,15 @@ def score_workplans_dataframe(
         implied_unit_price = (
             (amount / qty) if (qty is not None and qty > 0.0 and amount > 0.0) else None
         )
+        generic_flag = False if is_placeholder else scored.generic_phrase_detected
         records.append(
             {
                 "has_measurable_target": scored.has_measurable_target,
                 "has_specific_location": scored.has_specific_location,
                 "has_unit_cost_breakdown": scored.has_unit_cost_breakdown,
                 "has_timeline": scored.has_timeline,
-                "generic_phrase_detected": scored.generic_phrase_detected,
+                "is_placeholder_text": is_placeholder,
+                "generic_phrase_detected": generic_flag,
                 "specificity_score": scored.specificity_score,
                 "vagueness_index": round((5.0 - scored.specificity_score) / 5.0 * 100.0, 2),
                 "inferred_theme": scored.inferred_theme,
@@ -334,6 +393,7 @@ def score_workplans_dataframe(
             "has_specific_location": pl.Boolean,
             "has_unit_cost_breakdown": pl.Boolean,
             "has_timeline": pl.Boolean,
+            "is_placeholder_text": pl.Boolean,
             "generic_phrase_detected": pl.Boolean,
             "specificity_score": pl.Float64,
             "vagueness_index": pl.Float64,
@@ -366,24 +426,28 @@ def detect_unit_price_dispersion(
             pl.lit(None, dtype=pl.Int32).alias("nlp_cluster_id"),
             pl.lit(None, dtype=pl.Float64).alias("unit_price_modified_z"),
             pl.lit(False).alias("is_unit_price_outlier"),
+            pl.lit("normal", dtype=pl.String).alias("unit_price_tail"),
         )
 
     indexed = df.with_row_index("_nlp_row_idx")
-    eligible = indexed.filter(
+    not_placeholder = (
+        ~pl.col("is_placeholder_text").fill_null(False)
+        if "is_placeholder_text" in df.columns
+        else pl.lit(True)
+    )
+    eligible_cond = (
         pl.col(price_col).is_not_null()
         & (pl.col(price_col) > 0.0)
         & pl.col(unit_col).is_not_null()
         & pl.col(year_col).is_not_null()
+        & not_placeholder
     )
-    ineligible = indexed.filter(
-        pl.col(price_col).is_null()
-        | (pl.col(price_col) <= 0.0)
-        | pl.col(unit_col).is_null()
-        | pl.col(year_col).is_null()
-    ).with_columns(
+    eligible = indexed.filter(eligible_cond)
+    ineligible = indexed.filter(~eligible_cond).with_columns(
         pl.lit(None, dtype=pl.Int32).alias("nlp_cluster_id"),
         pl.lit(None, dtype=pl.Float64).alias("unit_price_modified_z"),
         pl.lit(False).alias("is_unit_price_outlier"),
+        pl.lit("normal", dtype=pl.String).alias("unit_price_tail"),
     )
 
     if eligible.is_empty():
@@ -391,6 +455,7 @@ def detect_unit_price_dispersion(
             pl.lit(None, dtype=pl.Int32).alias("nlp_cluster_id"),
             pl.lit(None, dtype=pl.Float64).alias("unit_price_modified_z"),
             pl.lit(False).alias("is_unit_price_outlier"),
+            pl.lit("normal", dtype=pl.String).alias("unit_price_tail"),
         ).drop("_nlp_row_idx")
 
     try:
@@ -425,19 +490,24 @@ def detect_unit_price_dispersion(
         for cid in np.unique(cluster_arr):
             mask = cluster_arr == cid
             subset = prices[mask]
-            if subset.size < 3:
+            if subset.size < min_cluster_size:
                 continue
             med = float(np.median(subset))
             mad = float(np.median(np.abs(subset - med)))
-            if mad > 1e-12:
-                z_scores[mask] = MAD_CONSISTENCY_CONSTANT * (subset - med) / mad
+            effective_mad = max(mad, 0.05)
+            z_scores[mask] = MAD_CONSISTENCY_CONSTANT * (subset - med) / effective_mad
 
-        outliers = np.abs(z_scores) >= zscore_threshold
+        outliers = z_scores >= zscore_threshold
+        tails = [
+            "high" if z >= zscore_threshold else ("low" if z <= -zscore_threshold else "normal")
+            for z in z_scores.tolist()
+        ]
         clustered_parts.append(
             part.with_columns(
                 pl.Series("nlp_cluster_id", cluster_arr, dtype=pl.Int32),
                 pl.Series("unit_price_modified_z", np.round(z_scores, 4), dtype=pl.Float64),
                 pl.Series("is_unit_price_outlier", outliers, dtype=pl.Boolean),
+                pl.Series("unit_price_tail", tails, dtype=pl.String),
             )
         )
 
