@@ -538,6 +538,25 @@ def validate(
         raise typer.Exit(code=1)
 
 
+@app.command("api")
+def api(
+    host: str = typer.Option("127.0.0.1", help="Bind host for the FastAPI service."),
+    port: int = typer.Option(8000, min=1, max=65535, help="Bind port for the FastAPI service."),
+    reload: bool = typer.Option(
+        False,
+        "--reload",
+        help="Enable auto-reload for local development.",
+    ),
+) -> None:
+    """Launch the FastAPI analytical REST service via Uvicorn."""
+    import uvicorn
+
+    settings = Settings()
+    configure_logging(settings.log_level)
+    logger.info("Starting FastAPI service on %s:%d", host, port)
+    uvicorn.run("radar_emendas.api.app:app", host=host, port=port, reload=reload)
+
+
 @app.command("dashboard")
 def dashboard() -> None:
     """Launch the local Streamlit investigative dashboard."""
