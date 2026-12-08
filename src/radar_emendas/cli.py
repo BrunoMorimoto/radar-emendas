@@ -18,11 +18,13 @@ from radar_emendas.config import Settings
 from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
 from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
 from radar_emendas.features.pipeline_wave3 import run_wave3_graph_pipeline
+from radar_emendas.features.pipeline_wave4 import run_wave4_causal_pipeline
 from radar_emendas.ingestion import (
     CGUConnector,
     IBGEConnector,
     IngestionArtifact,
     LegislatureConnector,
+    OutcomesConnector,
     PNCPConnector,
     RFBCNPJConnector,
     TransferegovConnector,
@@ -37,10 +39,12 @@ from radar_emendas.processing.database import DuckDBManager
 from radar_emendas.processing.marts import build_wave1_marts
 from radar_emendas.processing.marts_wave2 import build_wave2_marts
 from radar_emendas.processing.marts_wave3 import build_wave3_marts
+from radar_emendas.processing.marts_wave4 import build_wave4_marts
 from radar_emendas.processing.quality import CheckStatus, run_data_quality_checks
 from radar_emendas.processing.staging import run_staging_pipeline
 from radar_emendas.processing.staging_wave2 import run_wave2_staging_pipeline
 from radar_emendas.processing.staging_wave3 import run_wave3_staging_pipeline
+from radar_emendas.processing.staging_wave4 import run_wave4_staging_pipeline
 
 app = typer.Typer(
     name="radar-emendas",
@@ -52,7 +56,13 @@ logger = logging.getLogger(__name__)
 WAVE1_SOURCES: tuple[str, ...] = ("ibge", "legislature", "transferegov", "cgu", "tse")
 WAVE2_SOURCES: tuple[str, ...] = ("transferegov_workplans", "pncp")
 WAVE3_SOURCES: tuple[str, ...] = ("rfb", "tse_campaign")
-VALID_SOURCES: tuple[str, ...] = (*WAVE1_SOURCES, *WAVE2_SOURCES, *WAVE3_SOURCES)
+WAVE4_SOURCES: tuple[str, ...] = ("outcomes",)
+VALID_SOURCES: tuple[str, ...] = (
+    *WAVE1_SOURCES,
+    *WAVE2_SOURCES,
+    *WAVE3_SOURCES,
+    *WAVE4_SOURCES,
+)
 
 
 def _parse_int_csv(raw_value: str) -> tuple[int, ...]:
@@ -272,6 +282,8 @@ def ingest(
         requested = list(WAVE2_SOURCES)
     elif source_arg == "wave3":
         requested = list(WAVE3_SOURCES)
+    elif source_arg == "wave4":
+        requested = list(WAVE4_SOURCES)
     else:
         requested = [s.strip().lower() for s in source.split(",") if s.strip()]
     unknown = [s for s in requested if s not in VALID_SOURCES]
@@ -353,6 +365,12 @@ def ingest(
             TSECampaignConnector(
                 election_years=tse_years,
                 timeout_seconds=max(settings.http_timeout_seconds, 300.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "outcomes" in requested:
+        artifacts.extend(
+            OutcomesConnector(
+                timeout_seconds=max(settings.http_timeout_seconds, 60.0),
             ).fetch(settings.raw_dir, force=force)
         )
 
@@ -445,6 +463,23 @@ def build_wave3() -> None:
     typer.echo(
         json.dumps(
             {"staging": staging_counts, "marts": mart_counts, "features": graph_counts},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+
+@app.command("build-wave4")
+def build_wave4() -> None:
+    """Run Wave 4 Staging, DuckDB Marts, causal inference (DiD/CATE), and simulation."""
+    settings = Settings()
+    configure_logging(settings.log_level)
+    staging_counts = run_wave4_staging_pipeline(settings)
+    mart_counts = build_wave4_marts(settings)
+    causal_counts = run_wave4_causal_pipeline(settings)
+    typer.echo(
+        json.dumps(
+            {"staging": staging_counts, "marts": mart_counts, "features": causal_counts},
             indent=2,
             ensure_ascii=False,
         )

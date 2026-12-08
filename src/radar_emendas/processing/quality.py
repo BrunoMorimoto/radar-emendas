@@ -771,6 +771,110 @@ def _check_wave3_graph_quality(db_manager: DuckDBManager) -> list[QualityCheckRe
     return checks
 
 
+def _check_wave4_causal_quality(db_manager: DuckDBManager) -> list[QualityCheckResult]:
+    checks: list[QualityCheckResult] = []
+
+    if _table_exists(db_manager, "marts", "fct_municipal_outcomes") and _table_exists(
+        db_manager, "marts", "dim_municipalities"
+    ):
+        total_munis = int(
+            _scalar(db_manager, "SELECT COUNT(*) FROM marts.dim_municipalities") or 0
+        )
+        covered_munis = int(
+            _scalar(
+                db_manager,
+                """
+                SELECT COUNT(DISTINCT o.ibge_code)
+                FROM marts.fct_municipal_outcomes AS o
+                INNER JOIN marts.dim_municipalities AS m
+                    ON o.ibge_code = m.ibge_code
+                """,
+            )
+            or 0
+        )
+        cov_rate = (100.0 * covered_munis / total_munis) if total_munis else 0.0
+        cov_status = (
+            CheckStatus.PASS
+            if cov_rate >= 80.0 and covered_munis > 0
+            else (CheckStatus.WARN if cov_rate >= 50.0 else CheckStatus.FAIL)
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="outcomes_municipal_coverage",
+                layer="marts",
+                name="Cobertura municipal dos desfechos sociais (IDEB / DATASUS)",
+                status=cov_status,
+                metric_value=round(cov_rate, 2),
+                threshold=">= 80%",
+                details=(
+                    f"{covered_munis}/{total_munis} municípios ({cov_rate:.2f}%) "
+                    "com séries de desfecho."
+                ),
+            )
+        )
+
+    if _table_exists(db_manager, "features", "causal_event_study"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN estimate IS NULL OR isnan(estimate)
+                             OR std_error IS NULL OR isnan(std_error) OR std_error < 0.0
+                             OR ci_lower > estimate + 1e-9 OR ci_upper < estimate - 1e-9
+                             OR p_value < 0.0 OR p_value > 1.0
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.causal_event_study
+            """
+        )[0]
+        es_cnt, bad_es = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="causal_event_study_validity",
+                layer="features",
+                name="Integridade matemática dos coeficientes e ICs do Event-Study",
+                status=CheckStatus.PASS if (es_cnt > 0 and bad_es == 0) else CheckStatus.FAIL,
+                metric_value=float(bad_es),
+                threshold="> 0 linhas e 0 inválidos",
+                details=f"{es_cnt} estimativa(s) Event-Study; {bad_es} registro(s) inválido(s).",
+            )
+        )
+
+    if _table_exists(db_manager, "features", "counterfactual_reallocation"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(CASE WHEN simulated_brl < -1e-6 THEN 1 ELSE 0 END),
+                ABS(COALESCE(SUM(simulated_brl), 0.0) - COALESCE(SUM(baseline_brl), 0.0))
+            FROM features.counterfactual_reallocation
+            """
+        )[0]
+        sim_cnt = int(row[0] or 0)
+        neg_cnt = int(row[1] or 0)
+        diff_brl = float(row[2] or 0.0)
+        ok = sim_cnt > 0 and neg_cnt == 0 and diff_brl <= 1.0
+        checks.append(
+            QualityCheckResult(
+                check_id="counterfactual_budget_conservation",
+                layer="features",
+                name="Conservação orçamentária da simulação contrafactual",
+                status=CheckStatus.PASS if ok else CheckStatus.FAIL,
+                metric_value=round(diff_brl, 4),
+                threshold="<= R$ 1,00 de diferença total",
+                details=(
+                    f"{sim_cnt} municípios simulados; {neg_cnt} valor(es) negativo(s); "
+                    f"diferença orçamentária total: R$ {diff_brl:.4f}."
+                ),
+            )
+        )
+
+    return checks
+
+
 def persist_quality_report(db_manager: DuckDBManager, report: DataQualityReport) -> None:
     """Persist data quality check results into `marts.data_quality_checks`."""
     db_manager.initialize()
@@ -838,6 +942,7 @@ def run_data_quality_checks(settings: Settings, *, persist: bool = True) -> Data
     checks.extend(_check_output_model_reliability(db_manager))
     checks.extend(_check_wave2_nlp_quality(db_manager))
     checks.extend(_check_wave3_graph_quality(db_manager))
+    checks.extend(_check_wave4_causal_quality(db_manager))
 
     passed = sum(1 for c in checks if c.status == CheckStatus.PASS)
     warned = sum(1 for c in checks if c.status == CheckStatus.WARN)
