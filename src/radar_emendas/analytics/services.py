@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
+import polars as pl
 from pydantic import BaseModel, Field
 
 from radar_emendas.analytics.metrics import _build_where_clause, _has_table
@@ -701,3 +702,603 @@ def get_causal_rdd_results(
         )
         for r in rows
     ]
+
+
+class HeroFundingSplit(BaseModel):
+    """Headline Pix vs. CGU comparison metrics for the dashboard hero duel bar."""
+
+    pix_total_brl: float
+    cgu_total_brl: float
+    combined_total_brl: float
+    pix_share_pct: float
+    cgu_share_pct: float
+    municipalities_covered: int
+    outliers_count: int
+    high_priority_count: int
+    year_label: str
+
+
+class PixYearPoint(BaseModel):
+    """Annual Transferegov Emendas Pix volume trajectory point."""
+
+    fiscal_year: int
+    total_brl: float
+    municipalities_count: int
+
+
+class PixRegionDelta(BaseModel):
+    """Macroregion change in Emendas Pix between base and target fiscal years."""
+
+    region: str
+    base_brl: float
+    target_brl: float
+    delta_brl: float
+    growth_pct: float | None = None
+
+
+class PixUFGrowthRow(BaseModel):
+    """State-level Emendas Pix growth ranking row."""
+
+    uf: str
+    region: str
+    base_brl: float
+    target_brl: float
+    delta_brl: float
+    growth_pct: float | None = None
+
+
+class PixGrowthSummary(BaseModel):
+    """Trajectory and geographic shifts of Emendas Pix (`base_year` -> `target_year`)."""
+
+    base_year: int
+    target_year: int
+    yearly_series: list[PixYearPoint] = Field(default_factory=list)
+    regional_deltas: list[PixRegionDelta] = Field(default_factory=list)
+    uf_growth: list[PixUFGrowthRow] = Field(default_factory=list)
+
+
+class SearchEntityResult(BaseModel):
+    """Unified quick-search hit across municipalities, suppliers, and parliamentarians."""
+
+    entity_type: Literal["municipality", "supplier", "parliamentarian"]
+    entity_id: str
+    label: str
+    subtitle: str
+    uf: str | None = None
+
+
+def get_hero_funding_split(
+    settings: Settings,
+    *,
+    fiscal_year: int | None = None,
+    region: str | None = None,
+    uf: str | None = None,
+) -> HeroFundingSplit:
+    """Compute headline Pix vs. CGU funding split for the dashboard hero bar."""
+    year_label = str(fiscal_year) if fiscal_year is not None else "2020–2025"
+    if not _has_table(settings, "features", "municipality_year_scored"):
+        return HeroFundingSplit(
+            pix_total_brl=0.0,
+            cgu_total_brl=0.0,
+            combined_total_brl=0.0,
+            pix_share_pct=0.0,
+            cgu_share_pct=0.0,
+            municipalities_covered=0,
+            outliers_count=0,
+            high_priority_count=0,
+            year_label=year_label,
+        )
+
+    where_sql, params = _build_where_clause(
+        {"fiscal_year": fiscal_year, "region": region, "uf": uf}
+    )
+    manager = DuckDBManager(settings.duckdb_path)
+    rows = manager.query_fetchall(
+        f"""
+        SELECT
+            COALESCE(
+                SUM(CASE WHEN source_system = 'transferegov_pix' THEN amount_brl ELSE 0.0 END),
+                0.0
+            ),
+            COALESCE(
+                SUM(CASE WHEN source_system = 'cgu_amendments' THEN amount_brl ELSE 0.0 END),
+                0.0
+            ),
+            COUNT(DISTINCT ibge_code),
+            COALESCE(SUM(CASE WHEN is_statistical_outlier THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN risk_priority = 'high' THEN 1 ELSE 0 END), 0),
+            MIN(fiscal_year),
+            MAX(fiscal_year)
+        FROM features.municipality_year_scored
+        {where_sql}
+        """,
+        params,
+    )
+    row = rows[0] if rows else (0.0, 0.0, 0, 0, 0, None, None)
+    pix_brl = float(row[0] or 0.0)
+    cgu_brl = float(row[1] or 0.0)
+    combined = pix_brl + cgu_brl
+    pix_pct = (100.0 * pix_brl / combined) if combined > 0.0 else 0.0
+    cgu_pct = (100.0 - pix_pct) if combined > 0.0 else 0.0
+    if fiscal_year is None and row[5] is not None and row[6] is not None:
+        year_label = f"{int(row[5])}–{int(row[6])}" if row[5] != row[6] else str(int(row[5]))
+    return HeroFundingSplit(
+        pix_total_brl=pix_brl,
+        cgu_total_brl=cgu_brl,
+        combined_total_brl=combined,
+        pix_share_pct=round(pix_pct, 2),
+        cgu_share_pct=round(cgu_pct, 2),
+        municipalities_covered=int(row[2] or 0),
+        outliers_count=int(row[3] or 0),
+        high_priority_count=int(row[4] or 0),
+        year_label=year_label,
+    )
+
+
+def get_uf_map_metrics(
+    settings: Settings,
+    *,
+    fiscal_year: int | None = None,
+    source_system: str | None = None,
+) -> pl.DataFrame:
+    """Aggregate municipal risk, funding, NLP, IDEB, and reallocation metrics by UF."""
+    has_risk = _has_table(settings, "features", "municipality_risk_profile")
+    has_scored = _has_table(settings, "features", "municipality_year_scored")
+    if not has_risk and not has_scored:
+        return pl.DataFrame()
+
+    source_table = (
+        "features.municipality_risk_profile" if has_risk else "features.municipality_year_scored"
+    )
+    vagueness_expr = "AVG(mean_vagueness_index)" if has_risk else "CAST(NULL AS DOUBLE)"
+    where_sql, params = _build_where_clause(
+        {"fiscal_year": fiscal_year, "source_system": source_system}
+    )
+
+    has_dim = _has_table(settings, "marts", "dim_municipalities")
+    has_out = _has_table(settings, "marts", "fct_municipal_outcomes")
+    has_sim = _has_table(settings, "features", "counterfactual_reallocation")
+
+    pop_cte = (
+        """
+        pop_uf AS (
+            SELECT uf, SUM(COALESCE(population_reference, 0)) AS population_total
+            FROM marts.dim_municipalities
+            GROUP BY uf
+        ),
+        """
+        if has_dim
+        else """
+        pop_uf AS (
+            SELECT CAST(NULL AS VARCHAR) AS uf, CAST(NULL AS BIGINT) AS population_total
+            WHERE FALSE
+        ),
+        """
+    )
+    ideb_cte = (
+        """
+        ideb_uf AS (
+            SELECT
+                m.uf,
+                AVG(o.ideb_anos_iniciais) AS mean_ideb_2023
+            FROM marts.fct_municipal_outcomes AS o
+            INNER JOIN marts.dim_municipalities AS m
+                ON o.ibge_code = m.ibge_code
+            WHERE o.year = 2023 AND o.ideb_anos_iniciais IS NOT NULL
+            GROUP BY m.uf
+        ),
+        """
+        if has_out and has_dim
+        else """
+        ideb_uf AS (
+            SELECT CAST(NULL AS VARCHAR) AS uf, CAST(NULL AS DOUBLE) AS mean_ideb_2023
+            WHERE FALSE
+        ),
+        """
+    )
+    sim_cte = (
+        """
+        sim_uf AS (
+            SELECT uf, SUM(delta_brl) AS reallocation_delta_brl
+            FROM features.counterfactual_reallocation
+            GROUP BY uf
+        ),
+        """
+        if has_sim
+        else """
+        sim_uf AS (
+            SELECT CAST(NULL AS VARCHAR) AS uf, 0.0 AS reallocation_delta_brl
+            WHERE FALSE
+        ),
+        """
+    )
+
+    manager = DuckDBManager(settings.duckdb_path)
+    return manager.query_polars(
+        f"""
+        WITH
+        {pop_cte}
+        {ideb_cte}
+        {sim_cte}
+        scored_uf AS (
+            SELECT
+                uf,
+                ANY_VALUE(region) AS region,
+                COALESCE(SUM(amount_brl), 0.0) AS total_amount_brl,
+                COALESCE(SUM(pix_amount_brl), 0.0) AS pix_amount_brl,
+                COALESCE(
+                    SUM(CASE WHEN source_system = 'cgu_amendments' THEN amount_brl ELSE 0.0 END),
+                    0.0
+                ) AS cgu_amount_brl,
+                AVG(atypicality_score) AS mean_atypicality_score,
+                MAX(atypicality_score) AS max_atypicality_score,
+                SUM(CASE WHEN is_statistical_outlier THEN 1 ELSE 0 END) AS outliers_count,
+                COUNT(DISTINCT ibge_code) AS municipalities_count,
+                {vagueness_expr} AS mean_vagueness_index
+            FROM {source_table}
+            {where_sql}
+            GROUP BY uf
+        )
+        SELECT
+            s.uf,
+            s.region,
+            s.total_amount_brl,
+            s.pix_amount_brl,
+            s.cgu_amount_brl,
+            COALESCE(p.population_total, 0) AS population_total,
+            CASE
+                WHEN COALESCE(p.population_total, 0) > 0
+                THEN s.total_amount_brl / CAST(p.population_total AS DOUBLE)
+                ELSE 0.0
+            END AS amount_per_capita,
+            s.mean_atypicality_score,
+            s.max_atypicality_score,
+            s.outliers_count,
+            s.municipalities_count,
+            s.mean_vagueness_index,
+            i.mean_ideb_2023,
+            COALESCE(sim.reallocation_delta_brl, 0.0) AS reallocation_delta_brl
+        FROM scored_uf AS s
+        LEFT JOIN pop_uf AS p ON s.uf = p.uf
+        LEFT JOIN ideb_uf AS i ON s.uf = i.uf
+        LEFT JOIN sim_uf AS sim ON s.uf = sim.uf
+        ORDER BY s.total_amount_brl DESC
+        """,
+        params,
+    )
+
+
+def get_municipality_map_metrics(
+    settings: Settings,
+    *,
+    uf: str,
+    fiscal_year: int | None = None,
+    source_system: str | None = None,
+) -> pl.DataFrame:
+    """Return all municipalities inside `uf` with layered choropleth metrics."""
+    uf_clean = uf.strip().upper()
+    if not _has_table(settings, "marts", "dim_municipalities"):
+        return pl.DataFrame()
+
+    has_risk = _has_table(settings, "features", "municipality_risk_profile")
+    has_scored = _has_table(settings, "features", "municipality_year_scored")
+    has_out = _has_table(settings, "marts", "fct_municipal_outcomes")
+    has_sim = _has_table(settings, "features", "counterfactual_reallocation")
+
+    where_clauses = ["uf = ?"]
+    params: list[Any] = [uf_clean]
+    if fiscal_year is not None:
+        where_clauses.append("fiscal_year = ?")
+        params.append(int(fiscal_year))
+    if source_system is not None:
+        where_clauses.append("source_system = ?")
+        params.append(source_system)
+    where_sql = "WHERE " + " AND ".join(where_clauses)
+
+    if has_risk or has_scored:
+        source_table = (
+            "features.municipality_risk_profile"
+            if has_risk
+            else "features.municipality_year_scored"
+        )
+        vague_col = "AVG(mean_vagueness_index)" if has_risk else "CAST(NULL AS DOUBLE)"
+        scored_cte = f"""
+        scored_muni AS (
+            SELECT
+                ibge_code,
+                COALESCE(SUM(amount_brl), 0.0) AS amount_brl,
+                COALESCE(SUM(pix_amount_brl), 0.0) AS pix_amount_brl,
+                MAX(atypicality_score) AS atypicality_score,
+                MAX(CASE WHEN is_statistical_outlier THEN 1 ELSE 0 END) AS outlier_flag,
+                MAX(
+                    CASE
+                        WHEN risk_priority = 'high' THEN 3
+                        WHEN risk_priority = 'medium' THEN 2
+                        ELSE 1
+                    END
+                ) AS prio_rank,
+                {vague_col} AS mean_vagueness_index
+            FROM {source_table}
+            {where_sql}
+            GROUP BY ibge_code
+        ),
+        """
+    else:
+        params = []
+        scored_cte = """
+        scored_muni AS (
+            SELECT
+                CAST(NULL AS VARCHAR) AS ibge_code,
+                0.0 AS amount_brl,
+                0.0 AS pix_amount_brl,
+                0.0 AS atypicality_score,
+                0 AS outlier_flag,
+                1 AS prio_rank,
+                CAST(NULL AS DOUBLE) AS mean_vagueness_index
+            WHERE FALSE
+        ),
+        """
+
+    out_cte = (
+        """
+        out_muni AS (
+            SELECT ibge_code, MAX(ideb_anos_iniciais) AS ideb_2023
+            FROM marts.fct_municipal_outcomes
+            WHERE year = 2023
+            GROUP BY ibge_code
+        ),
+        """
+        if has_out
+        else """
+        out_muni AS (
+            SELECT CAST(NULL AS VARCHAR) AS ibge_code, CAST(NULL AS DOUBLE) AS ideb_2023
+            WHERE FALSE
+        ),
+        """
+    )
+    sim_cte = (
+        """
+        sim_muni AS (
+            SELECT ibge_code, delta_brl AS reallocation_delta_brl
+            FROM features.counterfactual_reallocation
+        ),
+        """
+        if has_sim
+        else """
+        sim_muni AS (
+            SELECT CAST(NULL AS VARCHAR) AS ibge_code, 0.0 AS reallocation_delta_brl
+            WHERE FALSE
+        ),
+        """
+    )
+
+    query_params = [*params, uf_clean]
+    manager = DuckDBManager(settings.duckdb_path)
+    return manager.query_polars(
+        f"""
+        WITH
+        {scored_cte}
+        {out_cte}
+        {sim_cte}
+        SELECT
+            m.ibge_code,
+            m.municipality_name,
+            m.uf,
+            m.region,
+            m.population_reference AS population,
+            m.population_tier,
+            COALESCE(s.amount_brl, 0.0) AS amount_brl,
+            COALESCE(s.pix_amount_brl, 0.0) AS pix_amount_brl,
+            CASE
+                WHEN COALESCE(m.population_reference, 0) > 0
+                THEN COALESCE(s.amount_brl, 0.0) / CAST(m.population_reference AS DOUBLE)
+                ELSE 0.0
+            END AS amount_per_capita,
+            COALESCE(s.atypicality_score, 0.0) AS atypicality_score,
+            CASE
+                WHEN COALESCE(s.prio_rank, 1) >= 3 THEN 'high'
+                WHEN COALESCE(s.prio_rank, 1) = 2 THEN 'medium'
+                ELSE 'low'
+            END AS risk_priority,
+            COALESCE(s.outlier_flag, 0) = 1 AS is_statistical_outlier,
+            s.mean_vagueness_index,
+            o.ideb_2023,
+            COALESCE(sim.reallocation_delta_brl, 0.0) AS reallocation_delta_brl
+        FROM marts.dim_municipalities AS m
+        LEFT JOIN scored_muni AS s ON m.ibge_code = s.ibge_code
+        LEFT JOIN out_muni AS o ON m.ibge_code = o.ibge_code
+        LEFT JOIN sim_muni AS sim ON m.ibge_code = sim.ibge_code
+        WHERE m.uf = ?
+        ORDER BY atypicality_score DESC, amount_brl DESC
+        """,
+        query_params,
+    )
+
+
+def get_pix_growth_summary(
+    settings: Settings,
+    *,
+    base_year: int = 2020,
+    target_year: int = 2025,
+) -> PixGrowthSummary:
+    """Compute annual Pix trajectory and regional/state shifts (`base_year` -> `target_year`)."""
+    if not _has_table(settings, "features", "municipality_year_scored"):
+        return PixGrowthSummary(base_year=base_year, target_year=target_year)
+
+    manager = DuckDBManager(settings.duckdb_path)
+    year_rows = manager.query_fetchall(
+        """
+        SELECT fiscal_year, COALESCE(SUM(amount_brl), 0.0), COUNT(DISTINCT ibge_code)
+        FROM features.municipality_year_scored
+        WHERE source_system = 'transferegov_pix'
+        GROUP BY fiscal_year
+        ORDER BY fiscal_year ASC
+        """
+    )
+    if not year_rows:
+        return PixGrowthSummary(base_year=base_year, target_year=target_year)
+
+    available_years = [int(r[0]) for r in year_rows]
+    resolved_base = base_year if base_year in available_years else available_years[0]
+    resolved_target = target_year if target_year in available_years else available_years[-1]
+
+    yearly_series = [
+        PixYearPoint(
+            fiscal_year=int(r[0]),
+            total_brl=float(r[1]),
+            municipalities_count=int(r[2]),
+        )
+        for r in year_rows
+    ]
+
+    reg_rows = manager.query_fetchall(
+        """
+        SELECT
+            region,
+            COALESCE(SUM(CASE WHEN fiscal_year = ? THEN amount_brl ELSE 0.0 END), 0.0) AS base_b,
+            COALESCE(SUM(CASE WHEN fiscal_year = ? THEN amount_brl ELSE 0.0 END), 0.0) AS tgt_b
+        FROM features.municipality_year_scored
+        WHERE source_system = 'transferegov_pix' AND region IS NOT NULL
+        GROUP BY region
+        ORDER BY (tgt_b - base_b) DESC
+        """,
+        [resolved_base, resolved_target],
+    )
+    regional_deltas = [
+        PixRegionDelta(
+            region=str(r[0]),
+            base_brl=float(r[1]),
+            target_brl=float(r[2]),
+            delta_brl=float(r[2]) - float(r[1]),
+            growth_pct=((float(r[2]) - float(r[1])) / float(r[1]) * 100.0)
+            if float(r[1]) > 0.0
+            else None,
+        )
+        for r in reg_rows
+    ]
+
+    uf_rows = manager.query_fetchall(
+        """
+        SELECT
+            uf,
+            ANY_VALUE(region) AS region,
+            COALESCE(SUM(CASE WHEN fiscal_year = ? THEN amount_brl ELSE 0.0 END), 0.0) AS base_b,
+            COALESCE(SUM(CASE WHEN fiscal_year = ? THEN amount_brl ELSE 0.0 END), 0.0) AS tgt_b
+        FROM features.municipality_year_scored
+        WHERE source_system = 'transferegov_pix' AND uf IS NOT NULL
+        GROUP BY uf
+        ORDER BY (tgt_b - base_b) DESC
+        """,
+        [resolved_base, resolved_target],
+    )
+    uf_growth = [
+        PixUFGrowthRow(
+            uf=str(r[0]),
+            region=str(r[1] or ""),
+            base_brl=float(r[2]),
+            target_brl=float(r[3]),
+            delta_brl=float(r[3]) - float(r[2]),
+            growth_pct=((float(r[3]) - float(r[2])) / float(r[2]) * 100.0)
+            if float(r[2]) > 0.0
+            else None,
+        )
+        for r in uf_rows
+    ]
+
+    return PixGrowthSummary(
+        base_year=resolved_base,
+        target_year=resolved_target,
+        yearly_series=yearly_series,
+        regional_deltas=regional_deltas,
+        uf_growth=uf_growth,
+    )
+
+
+def search_entities(
+    settings: Settings,
+    query: str,
+    *,
+    limit: int = 12,
+) -> list[SearchEntityResult]:
+    """Search municipalities, RFB suppliers, and parliamentarians by name or ID."""
+    cleaned = query.strip()
+    if len(cleaned) < 2:
+        return []
+
+    like_pat = f"%{cleaned}%"
+    digits = "".join(ch for ch in cleaned if ch.isdigit())
+    per_source = max(4, limit // 2)
+    results: list[SearchEntityResult] = []
+    manager = DuckDBManager(settings.duckdb_path)
+
+    if _has_table(settings, "marts", "dim_municipalities"):
+        muni_rows = manager.query_fetchall(
+            """
+            SELECT ibge_code, municipality_name, uf, region
+            FROM marts.dim_municipalities
+            WHERE municipality_name ILIKE ?
+                OR municipality_name_norm ILIKE ?
+                OR ibge_code = ?
+            ORDER BY COALESCE(population_reference, 0) DESC
+            LIMIT ?
+            """,
+            [like_pat, like_pat, digits, per_source],
+        )
+        for r in muni_rows:
+            results.append(
+                SearchEntityResult(
+                    entity_type="municipality",
+                    entity_id=str(r[0]),
+                    label=f"{r[1]} ({r[2]})",
+                    subtitle=f"Município · IBGE {r[0]} · {r[3]}",
+                    uf=str(r[2]),
+                )
+            )
+
+    if _has_table(settings, "features", "supplier_network_risk"):
+        cnpj_pat = f"%{digits}%" if digits else like_pat
+        sup_rows = manager.query_fetchall(
+            """
+            SELECT cnpj, razao_social, uf, pagerank
+            FROM features.supplier_network_risk
+            WHERE razao_social ILIKE ? OR cnpj LIKE ?
+            ORDER BY pagerank DESC
+            LIMIT ?
+            """,
+            [like_pat, cnpj_pat, per_source],
+        )
+        for r in sup_rows:
+            results.append(
+                SearchEntityResult(
+                    entity_type="supplier",
+                    entity_id=str(r[0]),
+                    label=f"{r[1] or r[0]}",
+                    subtitle=f"Fornecedor · CNPJ {r[0]} · PR {float(r[3] or 0):.4f}",
+                    uf=str(r[2]) if r[2] is not None else None,
+                )
+            )
+
+    if _has_table(settings, "features", "author_electoral_disconnect"):
+        parl_rows = manager.query_fetchall(
+            """
+            SELECT author_name_norm, ANY_VALUE(uf), SUM(amount_brl) AS tot
+            FROM features.author_electoral_disconnect
+            WHERE author_name_norm ILIKE ?
+            GROUP BY author_name_norm
+            ORDER BY tot DESC
+            LIMIT ?
+            """,
+            [like_pat, per_source],
+        )
+        for r in parl_rows:
+            results.append(
+                SearchEntityResult(
+                    entity_type="parliamentarian",
+                    entity_id=str(r[0]),
+                    label=str(r[0]),
+                    subtitle="Autor / Parlamentar (Emendas)",
+                    uf=str(r[1]) if r[1] is not None else None,
+                )
+            )
+
+    return results[:limit]
