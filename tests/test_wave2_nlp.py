@@ -169,6 +169,41 @@ def test_wave2_connectors_mocked_and_pncp_204(tmp_path: Path) -> None:
     assert pncp_artifacts[1].size_bytes > 0
 
 
+def test_pncp_connector_atualizacao_mode(tmp_path: Path) -> None:
+    seen_urls: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "numeroControlePNCP": "PNCP-UPD-1",
+                        "objetoContrato": "Aquisição de medicamentos básicos",
+                    }
+                ],
+                "totalPaginas": 1,
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    artifacts = PNCPConnector(
+        mode="atualizacao",
+        start_date="20241001",
+        end_date="20241001",
+        page_size=10,
+        max_pages_per_org=2,
+        client=client,
+    ).fetch(tmp_path)
+    assert len(artifacts) == 1
+    assert artifacts[0].local_path.name == "contratos_atualizacao_20241001_20241001.jsonl"
+    assert artifacts[0].size_bytes > 0
+    assert len(seen_urls) == 1
+    assert seen_urls[0].path == "/api/consulta/v1/contratos/atualizacao"
+    assert "cnpjOrgao" not in seen_urls[0].params
+
+
 def test_wave2_end_to_end_pipeline_and_quality(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
     settings.ensure_directories()

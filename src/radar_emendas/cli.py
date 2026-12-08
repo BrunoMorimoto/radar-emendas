@@ -118,9 +118,37 @@ def _select_priority_pncp_cnpjs(settings: Settings, top_n: int) -> tuple[str, ..
             "WHERE table_schema = 'marts' AND table_name = 'fct_emendas_pix'"
         )
     )
+    has_muni = bool(
+        manager.query_fetchall(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'marts' AND table_name = 'dim_municipalities'"
+        )
+    )
     if not has_pix:
         return ()
-    if has_scored:
+    if has_scored and has_muni:
+        rows = manager.query_fetchall(
+            """
+            SELECT p.beneficiary_cnpj
+            FROM marts.fct_emendas_pix AS p
+            LEFT JOIN marts.dim_municipalities AS m
+                ON p.ibge_code = m.ibge_code
+            LEFT JOIN features.municipality_year_scored AS s
+                ON p.ibge_code = s.ibge_code
+                AND p.fiscal_year = s.fiscal_year
+                AND s.source_system = 'transferegov_pix'
+            WHERE p.beneficiary_cnpj IS NOT NULL
+                AND p.ibge_code IS NOT NULL
+            GROUP BY p.beneficiary_cnpj
+            ORDER BY
+                CASE WHEN MAX(COALESCE(m.population_reference, 0)) >= 20000 THEN 1 ELSE 0 END DESC,
+                MAX(COALESCE(s.atypicality_score, 0.0)) DESC,
+                SUM(p.amount_total_brl) DESC
+            LIMIT ?
+            """,
+            [int(top_n)],
+        )
+    elif has_scored:
         rows = manager.query_fetchall(
             """
             SELECT p.beneficiary_cnpj
@@ -215,6 +243,15 @@ def ingest(
         min=1,
         help="Number of top private beneficiary CNPJs to enrich via BrasilAPI (RFB).",
     ),
+    pncp_mode: str = typer.Option(
+        "org",
+        help="PNCP ingestion mode: `org` (by CNPJ) or `atualizacao` (window snapshot).",
+    ),
+    pncp_max_pages: int = typer.Option(
+        5,
+        min=1,
+        help="Max PNCP pages (50 records/page) per query.",
+    ),
     pncp_start: str = typer.Option("20240101", help="PNCP start date (YYYYMMDD)."),
     pncp_end: str = typer.Option("20241231", help="PNCP end date (YYYYMMDD)."),
     force: bool = typer.Option(
@@ -287,13 +324,20 @@ def ingest(
             ).fetch(settings.raw_dir, force=force)
         )
     if "pncp" in requested:
-        org_cnpjs = _select_priority_pncp_cnpjs(settings, pncp_top_n)
+        mode_norm = pncp_mode.strip().lower()
+        if mode_norm not in {"org", "atualizacao"}:
+            raise typer.BadParameter(
+                f"Invalid --pncp-mode {pncp_mode!r}; expected 'org' or 'atualizacao'."
+            )
+        org_cnpjs = _select_priority_pncp_cnpjs(settings, pncp_top_n) if mode_norm == "org" else ()
         artifacts.extend(
             PNCPConnector(
                 org_cnpjs=org_cnpjs,
+                mode=mode_norm,
                 start_date=pncp_start,
                 end_date=pncp_end,
-                timeout_seconds=max(settings.http_timeout_seconds, 60.0),
+                max_pages_per_org=pncp_max_pages,
+                timeout_seconds=max(settings.http_timeout_seconds, 90.0),
             ).fetch(settings.raw_dir, force=force)
         )
     if "rfb" in requested:
