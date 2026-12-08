@@ -1,16 +1,21 @@
-"""Wave 4 Raw-to-Staging ETL pipeline for official municipal social outcomes."""
+"""Wave 4 Raw-to-Staging ETL pipeline for outcomes and municipal mayoral elections."""
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import math
+import zipfile
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 
 from radar_emendas.config import Settings
+from radar_emendas.processing.normalization import build_municipality_key, normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +130,146 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
     return {"municipal_outcomes": df.height}
 
 
+def _load_key_to_ibge7(staging_dir: Path) -> dict[str, str]:
+    ibge_path = staging_dir / "ibge_municipalities.parquet"
+    if not ibge_path.exists():
+        return {}
+    df = pl.read_parquet(ibge_path)
+    mapping: dict[str, str] = {}
+    for row in df.iter_rows(named=True):
+        code = str(row.get("ibge_code") or "").strip()
+        if len(code) != 7 or not code.isdigit():
+            continue
+        m_key = row.get("municipality_key") or build_municipality_key(
+            row.get("municipality_name"), row.get("uf")
+        )
+        if m_key:
+            mapping[str(m_key)] = code
+    return mapping
+
+
+def stage_tse_mayoral_elections(raw_dir: Path, staging_dir: Path) -> dict[str, int]:
+    """Aggregate TSE municipal mayoral (`PREFEITO`) votes to election margins per municipality."""
+    tse_raw = raw_dir / "tse"
+    zip_files = sorted(tse_raw.glob("votacao_candidato_munzona_*.zip")) if tse_raw.exists() else []
+    if not zip_files:
+        return {}
+
+    key_to_ibge = _load_key_to_ibge7(staging_dir)
+    if not key_to_ibge:
+        logger.warning("ibge_municipalities.parquet missing; cannot map TSE mayoral results.")
+        return {}
+
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    # (election_year, ibge_code) -> turno -> (cand_norm, party) -> votes
+    vote_tree: dict[tuple[int, str], dict[int, dict[tuple[str, str], int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
+
+    for zip_path in zip_files:
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            csv_members = [
+                name
+                for name in archive.namelist()
+                if name.lower().endswith(".csv")
+                and not name.upper().endswith("_BRASIL.CSV")
+                and not name.upper().endswith("_ZZ.CSV")
+            ]
+            if not csv_members:
+                csv_members = [
+                    name for name in archive.namelist() if name.lower().endswith(".csv")
+                ]
+
+            for member in csv_members:
+                with archive.open(member, "r") as raw_stream:
+                    text_stream = io.TextIOWrapper(
+                        raw_stream, encoding="latin-1", errors="replace"
+                    )
+                    reader = csv.DictReader(text_stream, delimiter=";")
+                    for rec in reader:
+                        if normalize_text(rec.get("DS_CARGO")) != "PREFEITO":
+                            continue
+                        year_str = str(rec.get("ANO_ELEICAO") or "").strip()
+                        if not year_str.isdigit():
+                            continue
+                        uf = str(rec.get("SG_UF") or "").strip().upper()
+                        muni_key = build_municipality_key(rec.get("NM_MUNICIPIO"), uf)
+                        if not muni_key:
+                            continue
+                        ibge_code = key_to_ibge.get(muni_key)
+                        if not ibge_code:
+                            continue
+                        votes_raw = rec.get("QT_VOTOS_NOMINAIS_VALIDOS") or rec.get(
+                            "QT_VOTOS_NOMINAIS"
+                        )
+                        try:
+                            votes = int(votes_raw or 0)
+                        except ValueError:
+                            votes = 0
+                        if votes <= 0:
+                            continue
+                        turno_str = str(rec.get("NR_TURNO") or "1").strip()
+                        turno = int(turno_str) if turno_str.isdigit() else 1
+                        cand_name = normalize_text(rec.get("NM_CANDIDATO"))
+                        party = str(rec.get("SG_PARTIDO") or "").strip().upper()
+                        if not cand_name or not party:
+                            continue
+                        vote_tree[(int(year_str), ibge_code)][turno][(cand_name, party)] += votes
+
+    rows: list[dict[str, Any]] = []
+    for (year, ibge_code), rounds in sorted(vote_tree.items()):
+        final_round = max(rounds.keys())
+        cand_totals = rounds[final_round]
+        if len(cand_totals) < 2:
+            continue
+        ranked = sorted(
+            ((votes, party, cand) for (cand, party), votes in cand_totals.items()),
+            reverse=True,
+        )
+        total_votes = sum(item[0] for item in ranked)
+        if total_votes <= 0:
+            continue
+        winner_votes, winner_party, _ = ranked[0]
+        runner_up_votes, runner_up_party, _ = ranked[1]
+        rows.append(
+            {
+                "election_year": year,
+                "ibge_code": ibge_code,
+                "winner_party": winner_party,
+                "runner_up_party": runner_up_party,
+                "winner_votes": int(winner_votes),
+                "runner_up_votes": int(runner_up_votes),
+                "total_votes": int(total_votes),
+                "vote_margin_abs": float(winner_votes - runner_up_votes) / float(total_votes),
+            }
+        )
+
+    if not rows:
+        return {}
+
+    df = pl.DataFrame(
+        rows,
+        schema={
+            "election_year": pl.Int32,
+            "ibge_code": pl.String,
+            "winner_party": pl.String,
+            "runner_up_party": pl.String,
+            "winner_votes": pl.Int64,
+            "runner_up_votes": pl.Int64,
+            "total_votes": pl.Int64,
+            "vote_margin_abs": pl.Float64,
+        },
+    ).sort(["election_year", "ibge_code"])
+    out_path = staging_dir / "tse_mayoral_elections.parquet"
+    df.write_parquet(out_path)
+    logger.info("Staged %d TSE mayoral election records to %s.", df.height, out_path)
+    return {"tse_mayoral_elections": df.height}
+
+
 def run_wave4_staging_pipeline(settings: Settings) -> dict[str, int]:
-    """Run Wave 4 Raw-to-Staging ETL pipeline for municipal outcomes."""
+    """Run Wave 4 Raw-to-Staging ETL pipeline for outcomes and municipal elections."""
     settings.ensure_directories()
-    return stage_municipal_outcomes(settings.raw_dir, settings.staging_dir)
+    counts: dict[str, int] = {}
+    counts.update(stage_municipal_outcomes(settings.raw_dir, settings.staging_dir))
+    counts.update(stage_tse_mayoral_elections(settings.raw_dir, settings.staging_dir))
+    return counts

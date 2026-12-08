@@ -173,6 +173,23 @@ class CATESummaryRow(BaseModel):
     p_value: float
 
 
+class RDDResultRow(BaseModel):
+    """Close-election sharp RDD summary stored in DuckDB."""
+
+    outcome_col: str
+    running_variable_col: str
+    bandwidth: float
+    polynomial_order: int
+    kernel: str
+    n_left: int
+    n_right: int
+    local_ate: float
+    std_error: float
+    ci_lower: float
+    ci_upper: float
+    p_value: float
+
+
 def validate_ibge_code(ibge_code: str) -> str:
     """Validate and return a 7-digit IBGE municipality code."""
     cleaned = ibge_code.strip()
@@ -503,7 +520,7 @@ def get_causal_event_study(
             methodological_note
         FROM features.causal_event_study
         {where_sql}
-        ORDER BY outcome_col ASC, event_time ASC
+        ORDER BY treatment_col ASC, outcome_col ASC, event_time ASC
         """,
         params,
     )
@@ -643,3 +660,44 @@ def run_counterfactual_simulation_from_duckdb(
 def get_latest_quality_report(settings: Settings) -> DataQualityReport:
     """Run read-only quality validation without mutating persisted report rows."""
     return run_data_quality_checks(settings, persist=False)
+
+
+def get_causal_rdd_results(
+    settings: Settings,
+    *,
+    outcome_col: str | None = None,
+) -> list[RDDResultRow]:
+    """Read Close-Elections RDD estimates from `features.causal_rdd_results`."""
+    if not _has_table(settings, "features", "causal_rdd_results"):
+        return []
+    where_sql, params = _build_where_clause({"outcome_col": outcome_col})
+    manager = DuckDBManager(settings.duckdb_path)
+    rows = manager.query_fetchall(
+        f"""
+        SELECT
+            outcome_col, running_variable_col, bandwidth, polynomial_order,
+            kernel, n_left, n_right, local_ate, std_error, ci_lower, ci_upper,
+            p_value
+        FROM features.causal_rdd_results
+        {where_sql}
+        ORDER BY outcome_col ASC
+        """,
+        params,
+    )
+    return [
+        RDDResultRow(
+            outcome_col=str(r[0]),
+            running_variable_col=str(r[1]),
+            bandwidth=float(r[2]),
+            polynomial_order=int(r[3]),
+            kernel=str(r[4]),
+            n_left=int(r[5]),
+            n_right=int(r[6]),
+            local_ate=float(r[7]),
+            std_error=float(r[8]),
+            ci_lower=float(r[9]),
+            ci_upper=float(r[10]),
+            p_value=float(r[11]),
+        )
+        for r in rows
+    ]

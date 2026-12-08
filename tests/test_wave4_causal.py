@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -262,3 +264,130 @@ def test_wave4_connectors_and_end_to_end_pipeline(tmp_path: Path) -> None:
     assert checks_by_id["outcomes_municipal_coverage"].status == CheckStatus.PASS
     assert checks_by_id["causal_event_study_validity"].status == CheckStatus.PASS
     assert checks_by_id["counterfactual_budget_conservation"].status == CheckStatus.PASS
+
+
+def test_tse_mayoral_staging_and_rdd_pipeline(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
+    settings.ensure_directories()
+
+    munis = [
+        (f"1100{i:02d}5", f"CIDADE {i}", "RO", "Norte", 25000 + i * 1000)
+        for i in range(1, 11)
+    ]
+    muni_df = pl.DataFrame(
+        [
+            {
+                "ibge_code": code,
+                "municipality_name": name,
+                "uf": uf,
+                "region": reg,
+                "municipality_key": f"{uf}|{name}",
+                "population_reference": pop,
+                "population_tier": "small_10k_to_50k",
+            }
+            for code, name, uf, reg, pop in munis
+        ]
+    )
+    muni_df.write_parquet(settings.staging_dir / "ibge_municipalities.parquet")
+
+    db = DuckDBManager(settings.duckdb_path)
+    db.initialize()
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE OR REPLACE TABLE marts.dim_municipalities AS SELECT * FROM read_parquet(?)",
+            [str(settings.staging_dir / "ibge_municipalities.parquet")],
+        )
+        parl_df = pl.DataFrame(
+            [{"name_norm": "PARL A", "party": "ABC"}, {"name_norm": "PARL B", "party": "XYZ"}]
+        )
+        parl_pq = settings.staging_dir / "tmp_parl.parquet"
+        parl_df.write_parquet(parl_pq)
+        conn.execute(
+            "CREATE OR REPLACE TABLE marts.dim_parliamentarians AS SELECT * FROM read_parquet(?)",
+            [str(parl_pq)],
+        )
+        pix_rows = [
+            {
+                "ibge_code": code,
+                "fiscal_year": 2021,
+                "author_name_norm": "PARL A",
+                "amount_total_brl": float(1_200_000.0 if idx < 5 else 200_000.0),
+            }
+            for idx, (code, _, _, _, _) in enumerate(munis)
+        ]
+        pix_pq = settings.staging_dir / "tmp_pix.parquet"
+        pl.DataFrame(pix_rows).write_parquet(pix_pq)
+        conn.execute(
+            "CREATE OR REPLACE TABLE marts.fct_emendas_pix AS SELECT * FROM read_parquet(?)",
+            [str(pix_pq)],
+        )
+        fund_df = pl.DataFrame(
+            [
+                {
+                    "ibge_code": code,
+                    "source_system": "transferegov_pix",
+                    "fiscal_year": yr,
+                    "amount_brl": float(
+                        (1_200_000.0 if idx < 5 else 200_000.0) if yr == 2021 else 500_000.0
+                    ),
+                }
+                for idx, (code, _, _, _, _) in enumerate(munis)
+                for yr in (2021, 2023)
+            ]
+        )
+        fund_pq = settings.staging_dir / "tmp_fund.parquet"
+        fund_df.write_parquet(fund_pq)
+        conn.execute(
+            "CREATE OR REPLACE TABLE marts.fct_municipality_year_funding AS "
+            "SELECT * FROM read_parquet(?)",
+            [str(fund_pq)],
+        )
+
+    out_dir = settings.raw_dir / "outcomes"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ideb_lines = []
+    for idx, (code, _, _, _, _) in enumerate(munis):
+        for yr in (2017, 2019, 2021, 2023):
+            bump = 0.4 if (idx < 5 and yr == 2023) else 0.0
+            ideb_lines.append(
+                json.dumps(
+                    {
+                        "ibge_code6": code[:6],
+                        "indicator": "ideb_anos_iniciais",
+                        "year": yr,
+                        "value_raw": f"{5.0 + bump:.2f}",
+                    }
+                )
+            )
+    (out_dir / "ideb_municipios.jsonl").write_text("\n".join(ideb_lines) + "\n", encoding="utf-8")
+
+    tse_dir = settings.raw_dir / "tse"
+    tse_dir.mkdir(parents=True, exist_ok=True)
+    header = (
+        "ANO_ELEICAO;NR_TURNO;DS_CARGO;SG_UF;NM_MUNICIPIO;"
+        "NM_CANDIDATO;SG_PARTIDO;QT_VOTOS_NOMINAIS"
+    )
+    csv_lines = [header]
+    for idx, (_, name, uf, _, _) in enumerate(munis):
+        if idx < 5:
+            votes_a, votes_b = 520 + idx * 5, 480 - idx * 5
+        else:
+            votes_a, votes_b = 480 - (idx - 5) * 5, 520 + (idx - 5) * 5
+        csv_lines.append(f"2020;1;PREFEITO;{uf};{name};CAND A;ABC;{votes_a}")
+        csv_lines.append(f"2020;1;PREFEITO;{uf};{name};CAND B;XYZ;{votes_b}")
+    with zipfile.ZipFile(tse_dir / "votacao_candidato_munzona_2020.zip", "w") as zf:
+        zf.writestr("votacao_candidato_munzona_2020_RO.csv", "\n".join(csv_lines))
+
+    st_counts = run_wave4_staging_pipeline(settings)
+    assert st_counts["tse_mayoral_elections"] == 10
+
+    m_counts = build_wave4_marts(settings)
+    assert m_counts["marts.fct_mayoral_elections"] == 10
+    assert m_counts["marts.fct_rdd_municipal_panel"] == 10
+
+    f_counts = run_wave4_causal_pipeline(settings)
+    assert f_counts["features.causal_rdd_results"] >= 1
+
+    report = run_data_quality_checks(settings, persist=False)
+    checks_by_id = {c.check_id: c for c in report.checks}
+    assert checks_by_id["causal_rdd_validity"].status == CheckStatus.PASS

@@ -326,6 +326,29 @@ def seeded_settings(tmp_path: Path) -> Settings:
     _write_table(
         db,
         scratch,
+        "features.causal_rdd_results",
+        pl.DataFrame(
+            [
+                {
+                    "outcome_col": "ideb_anos_iniciais_2023",
+                    "running_variable_col": "allied_mayor_vote_margin",
+                    "bandwidth": 0.10,
+                    "polynomial_order": 1,
+                    "kernel": "triangular",
+                    "n_left": 120,
+                    "n_right": 135,
+                    "local_ate": 0.04,
+                    "std_error": 0.03,
+                    "ci_lower": -0.02,
+                    "ci_upper": 0.10,
+                    "p_value": 0.18,
+                }
+            ]
+        ),
+    )
+    _write_table(
+        db,
+        scratch,
         "features.counterfactual_reallocation",
         pl.DataFrame(
             [
@@ -417,6 +440,10 @@ def test_api_wave1_to_wave4_endpoints(seeded_settings: Settings) -> None:
     cate = client.get("/api/v1/causal/cate")
     assert cate.status_code == 200
     assert cate.json()[0]["stratum_value"] == "small_10k_to_50k"
+
+    rdd = client.get("/api/v1/causal/rdd")
+    assert rdd.status_code == 200
+    assert rdd.json()[0]["outcome_col"] == "ideb_anos_iniciais_2023"
 
     audit = client.post(
         "/api/v1/prescriptive/audit-plan",

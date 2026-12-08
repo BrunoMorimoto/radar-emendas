@@ -872,6 +872,36 @@ def _check_wave4_causal_quality(db_manager: DuckDBManager) -> list[QualityCheckR
             )
         )
 
+    if _table_exists(db_manager, "features", "causal_rdd_results"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN local_ate IS NULL OR isnan(local_ate)
+                             OR std_error IS NULL OR isnan(std_error) OR std_error < 0.0
+                             OR ci_lower > local_ate + 1e-9 OR ci_upper < local_ate - 1e-9
+                             OR p_value < 0.0 OR p_value > 1.0
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.causal_rdd_results
+            """
+        )[0]
+        rdd_cnt, bad_rdd = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="causal_rdd_validity",
+                layer="features",
+                name="Integridade matemática das estimativas de Close-Elections RDD",
+                status=CheckStatus.PASS if (rdd_cnt > 0 and bad_rdd == 0) else CheckStatus.FAIL,
+                metric_value=float(bad_rdd),
+                threshold="> 0 linhas e 0 inválidos",
+                details=f"{rdd_cnt} estimativa(s) RDD; {bad_rdd} registro(s) inválido(s).",
+            )
+        )
+
     return checks
 
 

@@ -54,6 +54,12 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
         db_manager, "staging", "municipal_outcomes", outcomes_parquet
     )
 
+    mayoral_parquet = settings.staging_dir / "tse_mayoral_elections.parquet"
+    if mayoral_parquet.exists():
+        loaded["staging.tse_mayoral_elections"] = _register_parquet_table(
+            db_manager, "staging", "tse_mayoral_elections", mayoral_parquet
+        )
+
     with db_manager.connect() as conn:
         has_dim_muni = _table_exists(conn, "marts", "dim_municipalities")
         has_funding = _table_exists(conn, "marts", "fct_municipality_year_funding")
@@ -108,6 +114,12 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                     ibge_code,
                     SUM(
                         CASE
+                            WHEN source_system = 'transferegov_pix' AND fiscal_year = 2021
+                            THEN amount_brl ELSE 0.0
+                        END
+                    ) AS pix_2021_brl,
+                    SUM(
+                        CASE
                             WHEN source_system = 'transferegov_pix' AND fiscal_year = 2023
                             THEN amount_brl ELSE 0.0
                         END
@@ -128,6 +140,7 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
             funding_agg AS (
                 SELECT
                     CAST(NULL AS VARCHAR) AS ibge_code,
+                    0.0 AS pix_2021_brl,
                     0.0 AS pix_2023_brl,
                     0.0 AS total_pix_2023_2025_brl,
                     0.0 AS total_amendments_2023_2025_brl
@@ -186,10 +199,17 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                 SELECT
                     b.ibge_code,
                     b.pop_tier,
+                    COALESCE(f.pix_2021_brl, 0.0) AS pix_2021_brl,
                     COALESCE(f.pix_2023_brl, 0.0) AS pix_2023_brl,
                     COALESCE(f.total_pix_2023_2025_brl, 0.0) AS total_pix_2023_2025_brl,
                     COALESCE(f.total_amendments_2023_2025_brl, 0.0)
                         AS total_amendments_2023_2025_brl,
+                    COALESCE(f.pix_2021_brl, 0.0) / NULLIF(CAST(b.pop_ref AS DOUBLE), 0.0)
+                        AS pix_2021_per_capita,
+                    LN(
+                        1.0 + COALESCE(f.pix_2021_brl, 0.0)
+                        / NULLIF(CAST(b.pop_ref AS DOUBLE), 0.0)
+                    ) AS log_pix_2021_per_capita,
                     COALESCE(f.pix_2023_brl, 0.0) / NULLIF(CAST(b.pop_ref AS DOUBLE), 0.0)
                         AS pix_2023_per_capita,
                     LN(
@@ -203,6 +223,7 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
             tier_thresholds AS (
                 SELECT
                     pop_tier,
+                    QUANTILE_CONT(log_pix_2021_per_capita, 0.75) AS q75_log_pix_2021,
                     QUANTILE_CONT(log_pix_2023_per_capita, 0.75) AS q75_log_pix
                 FROM muni_exposure
                 GROUP BY pop_tier
@@ -218,6 +239,15 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                 o.region,
                 o.population_reference,
                 o.population_tier,
+                e.pix_2021_brl,
+                e.pix_2021_per_capita,
+                e.log_pix_2021_per_capita,
+                CASE
+                    WHEN e.log_pix_2021_per_capita > 0.0
+                         AND e.log_pix_2021_per_capita >= COALESCE(t.q75_log_pix_2021, 0.0)
+                    THEN 1.0
+                    ELSE 0.0
+                END AS high_pix_2021_exposure,
                 e.pix_2023_brl,
                 e.total_pix_2023_2025_brl,
                 e.total_amendments_2023_2025_brl,
@@ -243,6 +273,101 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
         )
         panel_cnt = conn.execute("SELECT COUNT(*) FROM marts.fct_causal_panel").fetchone()
         loaded["marts.fct_causal_panel"] = int(panel_cnt[0]) if panel_cnt else 0
+
+        if "staging.tse_mayoral_elections" in loaded:
+            conn.execute(
+                """
+                CREATE OR REPLACE TABLE marts.fct_mayoral_elections AS
+                SELECT * FROM staging.tse_mayoral_elections
+                """
+            )
+            may_cnt = conn.execute("SELECT COUNT(*) FROM marts.fct_mayoral_elections").fetchone()
+            loaded["marts.fct_mayoral_elections"] = int(may_cnt[0]) if may_cnt else 0
+
+            has_pix = _table_exists(conn, "marts", "fct_emendas_pix")
+            has_parl = _table_exists(conn, "marts", "dim_parliamentarians")
+            if has_pix and has_parl:
+                conn.execute(
+                    """
+                    CREATE OR REPLACE TABLE marts.fct_rdd_municipal_panel AS
+                    WITH author_party_totals AS (
+                        SELECT
+                            e.ibge_code,
+                            p.party,
+                            SUM(e.amount_total_brl) AS party_brl,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY e.ibge_code
+                                ORDER BY SUM(e.amount_total_brl) DESC, p.party ASC
+                            ) AS rn
+                        FROM marts.fct_emendas_pix AS e
+                        INNER JOIN marts.dim_parliamentarians AS p
+                            ON e.author_name_norm = p.name_norm
+                        WHERE e.ibge_code IS NOT NULL
+                            AND p.party IS NOT NULL
+                            AND e.fiscal_year BETWEEN 2021 AND 2023
+                        GROUP BY e.ibge_code, p.party
+                    ),
+                    top_author_party AS (
+                        SELECT ibge_code, party AS top_author_party, party_brl
+                        FROM author_party_totals
+                        WHERE rn = 1
+                    ),
+                    outcomes_2023 AS (
+                        SELECT
+                            ibge_code,
+                            MAX(CASE WHEN year = 2023 THEN ideb_anos_iniciais END)
+                                AS ideb_anos_iniciais_2023,
+                            MAX(CASE WHEN year = 2023 THEN ideb_anos_finais END)
+                                AS ideb_anos_finais_2023,
+                            MAX(CASE WHEN year = 2022 THEN infant_mortality_rate END)
+                                AS infant_mortality_2022
+                        FROM marts.fct_municipal_outcomes
+                        GROUP BY ibge_code
+                    ),
+                    panel_muni AS (
+                        SELECT DISTINCT
+                            ibge_code,
+                            COALESCE(population_reference, 1) AS population_reference,
+                            COALESCE(pix_2021_brl, 0.0) + COALESCE(pix_2023_brl, 0.0)
+                                AS pix_2021_2023_brl
+                        FROM marts.fct_causal_panel
+                    )
+                    SELECT
+                        me.ibge_code,
+                        me.election_year,
+                        tap.top_author_party,
+                        me.winner_party,
+                        me.runner_up_party,
+                        me.vote_margin_abs,
+                        CASE
+                            WHEN tap.top_author_party = me.winner_party THEN me.vote_margin_abs
+                            ELSE -me.vote_margin_abs
+                        END AS allied_mayor_vote_margin,
+                        o.ideb_anos_iniciais_2023,
+                        o.ideb_anos_finais_2023,
+                        o.infant_mortality_2022,
+                        pm.pix_2021_2023_brl / NULLIF(CAST(pm.population_reference AS DOUBLE), 0.0)
+                            AS pix_post_per_capita,
+                        LN(
+                            1.0 + pm.pix_2021_2023_brl
+                            / NULLIF(CAST(pm.population_reference AS DOUBLE), 0.0)
+                        ) AS log_pix_post_per_capita
+                    FROM marts.fct_mayoral_elections AS me
+                    INNER JOIN top_author_party AS tap
+                        ON me.ibge_code = tap.ibge_code
+                    LEFT JOIN outcomes_2023 AS o
+                        ON me.ibge_code = o.ibge_code
+                    LEFT JOIN panel_muni AS pm
+                        ON me.ibge_code = pm.ibge_code
+                    WHERE me.election_year = 2020
+                        AND me.winner_party <> me.runner_up_party
+                        AND tap.top_author_party IN (me.winner_party, me.runner_up_party)
+                    """
+                )
+                rdd_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM marts.fct_rdd_municipal_panel"
+                ).fetchone()
+                loaded["marts.fct_rdd_municipal_panel"] = int(rdd_cnt[0]) if rdd_cnt else 0
 
     logger.info("Built Wave 4 DuckDB marts: %s", loaded)
     return loaded

@@ -12,6 +12,7 @@ from radar_emendas.analytics import (
     EventStudySeriesRow,
     MunicipalityDossier,
     ProjectStatus,
+    RDDResultRow,
     SupplierDossier,
     SupplierRiskListItem,
     Wave1FilterOptions,
@@ -19,6 +20,7 @@ from radar_emendas.analytics import (
     build_audit_plan_from_duckdb,
     get_causal_cate_summary,
     get_causal_event_study,
+    get_causal_rdd_results,
     get_latest_quality_report,
     get_municipality_dossier,
     get_project_status,
@@ -201,6 +203,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stratum_col: str | None = None,
     ) -> list[CATESummaryRow]:
         return get_causal_cate_summary(cfg, outcome_col=outcome_col, stratum_col=stratum_col)
+
+    @api.get(
+        "/api/v1/causal/rdd",
+        response_model=list[RDDResultRow],
+        tags=["causal"],
+    )
+    def causal_rdd(
+        cfg: SettingsDep,
+        outcome_col: str | None = None,
+    ) -> list[RDDResultRow]:
+        return get_causal_rdd_results(cfg, outcome_col=outcome_col)
 
     @api.post(
         "/api/v1/prescriptive/audit-plan",

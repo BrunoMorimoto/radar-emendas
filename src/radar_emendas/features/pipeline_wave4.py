@@ -8,6 +8,8 @@ import polars as pl
 
 from radar_emendas.config import Settings
 from radar_emendas.modeling.causal import (
+    CloseElectionRDDSpec,
+    estimate_close_election_rdd,
     estimate_event_study_did,
     estimate_stratified_cate,
 )
@@ -69,64 +71,82 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
     cate_rows: list[dict[str, object]] = []
     tier_cate_map: dict[str, float] = {}
 
-    for outcome_col in ("ideb_anos_iniciais", "ideb_anos_finais"):
-        es_res = estimate_event_study_did(
-            panel_df,
-            outcome_col=outcome_col,
-            treatment_col="high_pix_exposure",
-            unit_col="ibge_code",
-            time_col="year",
-            treatment_year=2023,
-            reference_period=-1,
-        )
-        for pt in es_res.points:
-            event_rows.append(
-                {
-                    "outcome_col": es_res.outcome_col,
-                    "treatment_col": es_res.treatment_col,
-                    "reference_event_time": es_res.reference_event_time,
-                    "event_time": pt.event_time,
-                    "estimate": pt.estimate,
-                    "std_error": pt.std_error,
-                    "ci_lower": pt.ci_lower,
-                    "ci_upper": pt.ci_upper,
-                    "p_value": pt.p_value,
-                    "n_obs": pt.n_obs,
-                    "n_units": es_res.n_units,
-                    "pre_trend_wald_stat": es_res.pre_trend_wald_stat,
-                    "pre_trend_pvalue": es_res.pre_trend_pvalue,
-                    "parallel_trends_pass": es_res.parallel_trends_pass,
-                    "methodological_note": es_res.methodological_note,
-                }
+    di_configs: list[tuple[str, int, tuple[str, ...]]] = [
+        ("high_pix_exposure", 2023, ("ideb_anos_iniciais", "ideb_anos_finais")),
+    ]
+    if (
+        "high_pix_2021_exposure" in panel_df.columns
+        and panel_df["high_pix_2021_exposure"].drop_nulls().n_unique() >= 2
+    ):
+        di_configs.append(
+            (
+                "high_pix_2021_exposure",
+                2021,
+                ("ideb_anos_iniciais", "ideb_anos_finais", "infant_mortality_rate"),
             )
+        )
 
-        for stratum_col in ("population_tier", "region"):
-            cates = estimate_stratified_cate(
+    for treat_col, treat_year, outcome_cols in di_configs:
+        for outcome_col in outcome_cols:
+            es_res = estimate_event_study_did(
                 panel_df,
                 outcome_col=outcome_col,
-                treatment_col="high_pix_exposure",
-                stratum_col=stratum_col,
+                treatment_col=treat_col,
                 unit_col="ibge_code",
                 time_col="year",
-                treatment_year=2023,
+                treatment_year=treat_year,
+                reference_period=-1,
             )
-            for item in cates:
-                if outcome_col == "ideb_anos_iniciais" and stratum_col == "population_tier":
-                    tier_cate_map[item.stratum_value] = item.att_estimate
-                cate_rows.append(
+            for pt in es_res.points:
+                event_rows.append(
                     {
-                        "outcome_col": outcome_col,
-                        "stratum_col": item.stratum_col,
-                        "stratum_value": item.stratum_value,
-                        "n_units": item.n_units,
-                        "n_obs": item.n_obs,
-                        "att_estimate": item.att_estimate,
-                        "std_error": item.std_error,
-                        "ci_lower": item.ci_lower,
-                        "ci_upper": item.ci_upper,
-                        "p_value": item.p_value,
+                        "outcome_col": es_res.outcome_col,
+                        "treatment_col": es_res.treatment_col,
+                        "reference_event_time": es_res.reference_event_time,
+                        "event_time": pt.event_time,
+                        "estimate": pt.estimate,
+                        "std_error": pt.std_error,
+                        "ci_lower": pt.ci_lower,
+                        "ci_upper": pt.ci_upper,
+                        "p_value": pt.p_value,
+                        "n_obs": pt.n_obs,
+                        "n_units": es_res.n_units,
+                        "pre_trend_wald_stat": es_res.pre_trend_wald_stat,
+                        "pre_trend_pvalue": es_res.pre_trend_pvalue,
+                        "parallel_trends_pass": es_res.parallel_trends_pass,
+                        "methodological_note": es_res.methodological_note,
                     }
                 )
+
+            if treat_col != "high_pix_exposure":
+                continue
+            for stratum_col in ("population_tier", "region"):
+                cates = estimate_stratified_cate(
+                    panel_df,
+                    outcome_col=outcome_col,
+                    treatment_col="high_pix_exposure",
+                    stratum_col=stratum_col,
+                    unit_col="ibge_code",
+                    time_col="year",
+                    treatment_year=2023,
+                )
+                for item in cates:
+                    if outcome_col == "ideb_anos_iniciais" and stratum_col == "population_tier":
+                        tier_cate_map[item.stratum_value] = item.att_estimate
+                    cate_rows.append(
+                        {
+                            "outcome_col": outcome_col,
+                            "stratum_col": item.stratum_col,
+                            "stratum_value": item.stratum_value,
+                            "n_units": item.n_units,
+                            "n_obs": item.n_obs,
+                            "att_estimate": item.att_estimate,
+                            "std_error": item.std_error,
+                            "ci_lower": item.ci_lower,
+                            "ci_upper": item.ci_upper,
+                            "p_value": item.p_value,
+                        }
+                    )
 
     es_df = pl.DataFrame(
         event_rows,
@@ -251,6 +271,71 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
         table_name="counterfactual_reallocation",
         parquet_path=settings.features_dir / "counterfactual_reallocation.parquet",
     )
+
+    if _table_exists(db_manager, "marts", "fct_rdd_municipal_panel"):
+        rdd_df = db_manager.query_polars("SELECT * FROM marts.fct_rdd_municipal_panel")
+        rdd_rows: list[dict[str, object]] = []
+        rdd_outcomes = (
+            "ideb_anos_iniciais_2023",
+            "ideb_anos_finais_2023",
+            "infant_mortality_2022",
+            "log_pix_post_per_capita",
+        )
+        for out_col in rdd_outcomes:
+            if out_col not in rdd_df.columns:
+                continue
+            try:
+                rdd_res = estimate_close_election_rdd(
+                    rdd_df,
+                    CloseElectionRDDSpec(
+                        outcome_col=out_col,
+                        running_variable_col="allied_mayor_vote_margin",
+                        bandwidth=0.10,
+                        polynomial_order=1,
+                    ),
+                )
+            except ValueError:
+                continue
+            rdd_rows.append(
+                {
+                    "outcome_col": rdd_res.outcome_col,
+                    "running_variable_col": rdd_res.running_variable_col,
+                    "bandwidth": rdd_res.bandwidth,
+                    "polynomial_order": rdd_res.polynomial_order,
+                    "kernel": rdd_res.kernel,
+                    "n_left": rdd_res.n_left,
+                    "n_right": rdd_res.n_right,
+                    "local_ate": rdd_res.local_ate,
+                    "std_error": rdd_res.std_error,
+                    "ci_lower": rdd_res.ci_lower,
+                    "ci_upper": rdd_res.ci_upper,
+                    "p_value": rdd_res.p_value,
+                }
+            )
+        if rdd_rows:
+            rdd_feat_df = pl.DataFrame(
+                rdd_rows,
+                schema={
+                    "outcome_col": pl.String,
+                    "running_variable_col": pl.String,
+                    "bandwidth": pl.Float64,
+                    "polynomial_order": pl.Int32,
+                    "kernel": pl.String,
+                    "n_left": pl.Int32,
+                    "n_right": pl.Int32,
+                    "local_ate": pl.Float64,
+                    "std_error": pl.Float64,
+                    "ci_lower": pl.Float64,
+                    "ci_upper": pl.Float64,
+                    "p_value": pl.Float64,
+                },
+            )
+            counts["features.causal_rdd_results"] = _write_feature_table(
+                db_manager,
+                rdd_feat_df,
+                table_name="causal_rdd_results",
+                parquet_path=settings.features_dir / "causal_rdd_results.parquet",
+            )
 
     logger.info("Materialized Wave 4 causal feature tables: %s", counts)
     return counts
