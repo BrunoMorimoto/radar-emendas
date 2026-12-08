@@ -7,6 +7,7 @@ from radar_emendas.features.builder import (
     compute_per_capita_features,
 )
 from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
+from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
 
 __all__ = [
     "assign_population_tier",
@@ -14,4 +15,5 @@ __all__ = [
     "compute_electoral_disconnect",
     "compute_per_capita_features",
     "run_wave1_scoring_pipeline",
+    "run_wave2_nlp_pipeline",
 ]

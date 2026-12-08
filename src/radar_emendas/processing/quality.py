@@ -113,9 +113,9 @@ def _check_raw_integrity(db_manager: DuckDBManager) -> list[QualityCheckResult]:
 
     missing = 0
     mismatched = 0
-    for _source, local_path_str, expected_sha, _size in rows:
+    for _source, local_path_str, expected_sha, expected_size in rows:
         path = Path(local_path_str)
-        if not path.exists() or path.stat().st_size == 0:
+        if not path.exists() or (int(expected_size or 0) > 0 and path.stat().st_size == 0):
             missing += 1
             continue
         actual_sha = compute_sha256(path)
@@ -263,10 +263,10 @@ def _check_reconciliation_and_match_rates(db_manager: DuckDBManager) -> list[Qua
             """
         )[0]
         total_cnt, matched_cnt, total_brl, matched_brl = (
-            int(row[0]),
-            int(row[1]),
-            float(row[2]),
-            float(row[3]),
+            int(row[0] or 0),
+            int(row[1] or 0),
+            float(row[2] or 0.0),
+            float(row[3] or 0.0),
         )
         match_rate = (100.0 * matched_cnt / total_cnt) if total_cnt else 0.0
         mart_brl = float(
@@ -338,10 +338,10 @@ def _check_reconciliation_and_match_rates(db_manager: DuckDBManager) -> list[Qua
             """
         )[0]
         total_cnt, matched_cnt, total_brl, matched_brl = (
-            int(row[0]),
-            int(row[1]),
-            float(row[2]),
-            float(row[3]),
+            int(row[0] or 0),
+            int(row[1] or 0),
+            float(row[2] or 0.0),
+            float(row[3] or 0.0),
         )
         match_rate = (100.0 * matched_cnt / total_cnt) if total_cnt else 0.0
         mart_brl = float(
@@ -398,7 +398,7 @@ def _check_reconciliation_and_match_rates(db_manager: DuckDBManager) -> list[Qua
             FROM staging.tse_votes_municipality
             """
         )[0]
-        total_cnt, matched_cnt = int(row[0]), int(row[1])
+        total_cnt, matched_cnt = int(row[0] or 0), int(row[1] or 0)
         match_rate = (100.0 * matched_cnt / total_cnt) if total_cnt else 0.0
         tse_status = (
             CheckStatus.PASS
@@ -570,6 +570,92 @@ def _check_output_model_reliability(db_manager: DuckDBManager) -> list[QualityCh
     return checks
 
 
+def _check_wave2_nlp_quality(db_manager: DuckDBManager) -> list[QualityCheckResult]:
+    checks: list[QualityCheckResult] = []
+    if _table_exists(db_manager, "features", "workplan_nlp_scored"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN object_text IS NOT NULL AND TRIM(object_text) <> ''
+                        THEN 1 ELSE 0
+                    END
+                ),
+                SUM(
+                    CASE
+                        WHEN specificity_score IS NULL OR isnan(specificity_score)
+                             OR specificity_score < 0 OR specificity_score > 5
+                             OR vagueness_index IS NULL OR isnan(vagueness_index)
+                             OR vagueness_index < 0 OR vagueness_index > 100
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.workplan_nlp_scored
+            """
+        )[0]
+        total, with_text, bad_scores = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+        text_rate = (100.0 * with_text / total) if total else 0.0
+        cov_status = (
+            CheckStatus.PASS
+            if text_rate >= 80.0
+            else (CheckStatus.WARN if text_rate >= 50.0 else CheckStatus.FAIL)
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="workplan_text_coverage",
+                layer="features",
+                name="Cobertura textual dos planos de trabalho (Onda 2)",
+                status=cov_status,
+                metric_value=round(text_rate, 2),
+                threshold=">= 80%",
+                details=f"{with_text}/{total} planos de trabalho ({text_rate:.2f}%) com texto.",
+            )
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="workplan_nlp_score_domain",
+                layer="features",
+                name="Domínio válido de specificity_score [0,5] e vagueness_index [0,100]",
+                status=CheckStatus.PASS if (bad_scores == 0 and total > 0) else CheckStatus.FAIL,
+                metric_value=float(bad_scores),
+                threshold="== 0 inválidos",
+                details=f"{bad_scores} registro(s) com score NLP inválido em {total} linhas.",
+            )
+        )
+
+    if _table_exists(db_manager, "marts", "fct_pncp_contracts"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(CASE WHEN contract_value_brl < 0 THEN 1 ELSE 0 END)
+            FROM marts.fct_pncp_contracts
+            """
+        )[0]
+        pncp_cnt, neg_cnt = int(row[0] or 0), int(row[1] or 0)
+        if neg_cnt > 0:
+            pncp_status = CheckStatus.FAIL
+        elif pncp_cnt > 0:
+            pncp_status = CheckStatus.PASS
+        else:
+            pncp_status = CheckStatus.WARN
+        checks.append(
+            QualityCheckResult(
+                check_id="pncp_contracts_loaded",
+                layer="marts",
+                name="Integridade dos contratos PNCP carregados (Onda 2)",
+                status=pncp_status,
+                metric_value=float(pncp_cnt),
+                threshold="> 0 contratos e 0 valores negativos",
+                details=f"{pncp_cnt} contratos PNCP carregados; {neg_cnt} valor(es) negativo(s).",
+            )
+        )
+
+    return checks
+
+
 def persist_quality_report(db_manager: DuckDBManager, report: DataQualityReport) -> None:
     """Persist data quality check results into `marts.data_quality_checks`."""
     db_manager.initialize()
@@ -635,6 +721,7 @@ def run_data_quality_checks(settings: Settings, *, persist: bool = True) -> Data
     checks.extend(_check_dimensions_and_keys(db_manager))
     checks.extend(_check_reconciliation_and_match_rates(db_manager))
     checks.extend(_check_output_model_reliability(db_manager))
+    checks.extend(_check_wave2_nlp_quality(db_manager))
 
     passed = sum(1 for c in checks if c.status == CheckStatus.PASS)
     warned = sum(1 for c in checks if c.status == CheckStatus.WARN)

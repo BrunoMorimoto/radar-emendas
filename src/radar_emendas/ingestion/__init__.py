@@ -9,7 +9,11 @@ from radar_emendas.ingestion.base import (
 from radar_emendas.ingestion.cgu import CGUConnector
 from radar_emendas.ingestion.ibge import IBGEConnector
 from radar_emendas.ingestion.legislature import LegislatureConnector
-from radar_emendas.ingestion.transferegov import TransferegovConnector
+from radar_emendas.ingestion.pncp import PNCPConnector
+from radar_emendas.ingestion.transferegov import (
+    TransferegovConnector,
+    TransferegovWorkplansConnector,
+)
 from radar_emendas.ingestion.tse import TSEConnector
 
 __all__ = [
@@ -18,8 +22,10 @@ __all__ = [
     "IBGEConnector",
     "IngestionArtifact",
     "LegislatureConnector",
+    "PNCPConnector",
     "TSEConnector",
     "TransferegovConnector",
+    "TransferegovWorkplansConnector",
     "compute_sha256",
     "record_ingestion_artifacts",
 ]

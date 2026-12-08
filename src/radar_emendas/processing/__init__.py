@@ -2,6 +2,7 @@
 
 from radar_emendas.processing.database import MEDALLION_SCHEMAS, DuckDBManager
 from radar_emendas.processing.marts import build_wave1_marts
+from radar_emendas.processing.marts_wave2 import build_wave2_marts
 from radar_emendas.processing.quality import (
     CheckStatus,
     DataQualityReport,
@@ -9,6 +10,7 @@ from radar_emendas.processing.quality import (
     run_data_quality_checks,
 )
 from radar_emendas.processing.staging import run_staging_pipeline
+from radar_emendas.processing.staging_wave2 import run_wave2_staging_pipeline
 
 __all__ = [
     "CheckStatus",
@@ -17,6 +19,8 @@ __all__ = [
     "MEDALLION_SCHEMAS",
     "QualityCheckResult",
     "build_wave1_marts",
+    "build_wave2_marts",
     "run_data_quality_checks",
     "run_staging_pipeline",
+    "run_wave2_staging_pipeline",
 ]

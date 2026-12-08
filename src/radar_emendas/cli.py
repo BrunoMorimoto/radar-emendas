@@ -16,12 +16,15 @@ from radar_emendas.analytics.metrics import (
 )
 from radar_emendas.config import Settings
 from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
+from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
 from radar_emendas.ingestion import (
     CGUConnector,
     IBGEConnector,
     IngestionArtifact,
     LegislatureConnector,
+    PNCPConnector,
     TransferegovConnector,
+    TransferegovWorkplansConnector,
     TSEConnector,
     record_ingestion_artifacts,
 )
@@ -29,8 +32,10 @@ from radar_emendas.logging_config import configure_logging
 from radar_emendas.prescriptive.optimizer import AuditOptimizationConstraints
 from radar_emendas.processing.database import DuckDBManager
 from radar_emendas.processing.marts import build_wave1_marts
+from radar_emendas.processing.marts_wave2 import build_wave2_marts
 from radar_emendas.processing.quality import CheckStatus, run_data_quality_checks
 from radar_emendas.processing.staging import run_staging_pipeline
+from radar_emendas.processing.staging_wave2 import run_wave2_staging_pipeline
 
 app = typer.Typer(
     name="radar-emendas",
@@ -39,7 +44,9 @@ app = typer.Typer(
 )
 logger = logging.getLogger(__name__)
 
-VALID_SOURCES: tuple[str, ...] = ("ibge", "legislature", "transferegov", "cgu", "tse")
+WAVE1_SOURCES: tuple[str, ...] = ("ibge", "legislature", "transferegov", "cgu", "tse")
+WAVE2_SOURCES: tuple[str, ...] = ("transferegov_workplans", "pncp")
+VALID_SOURCES: tuple[str, ...] = (*WAVE1_SOURCES, *WAVE2_SOURCES)
 
 
 def _parse_int_csv(raw_value: str) -> tuple[int, ...]:
@@ -89,11 +96,61 @@ def status() -> None:
     typer.echo(project_status.model_dump_json(indent=2))
 
 
+def _select_priority_pncp_cnpjs(settings: Settings, top_n: int) -> tuple[str, ...]:
+    if not settings.duckdb_path.exists():
+        return ()
+    manager = DuckDBManager(settings.duckdb_path)
+    has_scored = bool(
+        manager.query_fetchall(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'features' AND table_name = 'municipality_year_scored'"
+        )
+    )
+    has_pix = bool(
+        manager.query_fetchall(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'marts' AND table_name = 'fct_emendas_pix'"
+        )
+    )
+    if not has_pix:
+        return ()
+    if has_scored:
+        rows = manager.query_fetchall(
+            """
+            SELECT p.beneficiary_cnpj
+            FROM marts.fct_emendas_pix AS p
+            LEFT JOIN features.municipality_year_scored AS s
+                ON p.ibge_code = s.ibge_code
+                AND p.fiscal_year = s.fiscal_year
+                AND s.source_system = 'transferegov_pix'
+            WHERE p.beneficiary_cnpj IS NOT NULL
+                AND p.ibge_code IS NOT NULL
+            GROUP BY p.beneficiary_cnpj
+            ORDER BY MAX(COALESCE(s.atypicality_score, 0.0)) DESC, SUM(p.amount_total_brl) DESC
+            LIMIT ?
+            """,
+            [int(top_n)],
+        )
+    else:
+        rows = manager.query_fetchall(
+            """
+            SELECT beneficiary_cnpj
+            FROM marts.fct_emendas_pix
+            WHERE beneficiary_cnpj IS NOT NULL AND ibge_code IS NOT NULL
+            GROUP BY beneficiary_cnpj
+            ORDER BY SUM(amount_total_brl) DESC
+            LIMIT ?
+            """,
+            [int(top_n)],
+        )
+    return tuple(str(r[0]) for r in rows if r[0])
+
+
 @app.command("ingest")
 def ingest(
     source: str = typer.Option(
         "all",
-        help="Comma-separated sources (`ibge,legislature,transferegov,cgu,tse`) or `all`.",
+        help="Comma-separated sources, `all` (Wave 1), or `wave2`.",
     ),
     years: str = typer.Option(
         "2023,2024,2025",
@@ -107,22 +164,31 @@ def ingest(
         "bulk",
         help="CGU ingestion mode: `bulk` (ZIP, no API key) or `api` (requires CGU_API_KEY).",
     ),
+    pncp_top_n: int = typer.Option(
+        10,
+        min=1,
+        help="Number of top atypical municipal CNPJs to fetch from PNCP.",
+    ),
+    pncp_start: str = typer.Option("20240101", help="PNCP start date (YYYYMMDD)."),
+    pncp_end: str = typer.Option("20241231", help="PNCP end date (YYYYMMDD)."),
     force: bool = typer.Option(
         False,
         "--force",
         help="Re-download raw files even if they already exist locally.",
     ),
 ) -> None:
-    """Download immutable Wave 1 raw snapshots and log SHA-256 checksums to DuckDB."""
+    """Download immutable Wave 1/2 raw snapshots and log SHA-256 checksums to DuckDB."""
     settings = Settings()
     configure_logging(settings.log_level)
     settings.ensure_directories()
 
-    requested = (
-        list(VALID_SOURCES)
-        if source.strip().lower() == "all"
-        else [s.strip().lower() for s in source.split(",") if s.strip()]
-    )
+    source_arg = source.strip().lower()
+    if source_arg == "all":
+        requested = list(WAVE1_SOURCES)
+    elif source_arg == "wave2":
+        requested = list(WAVE2_SOURCES)
+    else:
+        requested = [s.strip().lower() for s in source.split(",") if s.strip()]
     unknown = [s for s in requested if s not in VALID_SOURCES]
     if unknown:
         raise typer.BadParameter(f"Unknown source(s): {unknown}. Valid: {VALID_SOURCES}")
@@ -164,6 +230,22 @@ def ingest(
             TSEConnector(
                 election_years=tse_years,
                 timeout_seconds=max(settings.http_timeout_seconds, 300.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "transferegov_workplans" in requested:
+        artifacts.extend(
+            TransferegovWorkplansConnector(
+                timeout_seconds=settings.http_timeout_seconds,
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "pncp" in requested:
+        org_cnpjs = _select_priority_pncp_cnpjs(settings, pncp_top_n)
+        artifacts.extend(
+            PNCPConnector(
+                org_cnpjs=org_cnpjs,
+                start_date=pncp_start,
+                end_date=pncp_end,
+                timeout_seconds=max(settings.http_timeout_seconds, 60.0),
             ).fetch(settings.raw_dir, force=force)
         )
 
@@ -220,6 +302,29 @@ def score(
     configure_logging(settings.log_level)
     counts = run_wave1_scoring_pipeline(settings, use_shap=not no_shap)
     typer.echo(json.dumps({"features": counts}, indent=2, ensure_ascii=False))
+
+
+@app.command("build-wave2")
+def build_wave2(
+    years: str = typer.Option(
+        "2023,2024,2025",
+        help="Comma-separated fiscal years to retain from CGU workplans CSV, or `all`.",
+    ),
+) -> None:
+    """Run Wave 2 Staging, DuckDB Marts, and NLP workplan/PNCP scoring pipelines."""
+    settings = Settings()
+    configure_logging(settings.log_level)
+    fiscal_years = None if years.strip().lower() == "all" else _parse_int_csv(years)
+    staging_counts = run_wave2_staging_pipeline(settings, fiscal_years=fiscal_years)
+    mart_counts = build_wave2_marts(settings)
+    nlp_counts = run_wave2_nlp_pipeline(settings)
+    typer.echo(
+        json.dumps(
+            {"staging": staging_counts, "marts": mart_counts, "features": nlp_counts},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
 
 
 @app.command("optimize-audit")
