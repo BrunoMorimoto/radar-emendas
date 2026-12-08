@@ -677,6 +677,100 @@ def _check_wave2_nlp_quality(db_manager: DuckDBManager) -> list[QualityCheckResu
     return checks
 
 
+def _check_wave3_graph_quality(db_manager: DuckDBManager) -> list[QualityCheckResult]:
+    checks: list[QualityCheckResult] = []
+    if _table_exists(db_manager, "marts", "dim_companies") and _table_exists(
+        db_manager, "marts", "dim_company_cnaes"
+    ):
+        total_comp = int(_scalar(db_manager, "SELECT COUNT(*) FROM marts.dim_companies") or 0)
+        with_cnae = int(
+            _scalar(
+                db_manager,
+                """
+                SELECT COUNT(DISTINCT c.cnpj)
+                FROM marts.dim_companies AS c
+                INNER JOIN marts.dim_company_cnaes AS n
+                    ON c.cnpj = n.cnpj
+                """,
+            )
+            or 0
+        )
+        cov_rate = (100.0 * with_cnae / total_comp) if total_comp else 0.0
+        cnae_status = (
+            CheckStatus.PASS
+            if cov_rate == 100.0 and total_comp > 0
+            else (CheckStatus.WARN if cov_rate >= 90.0 else CheckStatus.FAIL)
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="rfb_cnaes_coverage",
+                layer="marts",
+                name="Cobertura completa de CNAEs (primário + secundários) nas empresas RFB",
+                status=cnae_status,
+                metric_value=round(cov_rate, 2),
+                threshold="== 100%",
+                details=f"{with_cnae}/{total_comp} empresas ({cov_rate:.2f}%) com CNAEs.",
+            )
+        )
+
+    if _table_exists(db_manager, "features", "network_edges"):
+        bad_conf = int(
+            _scalar(
+                db_manager,
+                """
+                SELECT COUNT(*)
+                FROM features.network_edges
+                WHERE match_confidence IS NULL
+                    OR match_confidence < 0.0
+                    OR match_confidence > 1.0
+                """,
+            )
+            or 0
+        )
+        checks.append(
+            QualityCheckResult(
+                check_id="network_edges_confidence_domain",
+                layer="features",
+                name="Domínio válido de match_confidence [0,1] nas arestas do grafo",
+                status=CheckStatus.PASS if bad_conf == 0 else CheckStatus.FAIL,
+                metric_value=float(bad_conf),
+                threshold="== 0 inválidos",
+                details=f"{bad_conf} aresta(s) com match_confidence fora de [0, 1].",
+            )
+        )
+
+    if _table_exists(db_manager, "features", "supplier_network_risk"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN pagerank IS NULL OR isnan(pagerank) OR pagerank < 0.0
+                             OR max_cnae_similarity IS NULL OR isnan(max_cnae_similarity)
+                             OR max_cnae_similarity < -1.0 OR max_cnae_similarity > 1.0001
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.supplier_network_risk
+            """
+        )[0]
+        net_total, bad_net = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="supplier_network_risk_domain",
+                layer="features",
+                name="Domínio válido de PageRank e similaridade multi-CNAE",
+                status=CheckStatus.PASS if (bad_net == 0 and net_total > 0) else CheckStatus.FAIL,
+                metric_value=float(bad_net),
+                threshold="== 0 inválidos",
+                details=f"{bad_net} registro(s) inválido(s) em {net_total} empresas do grafo.",
+            )
+        )
+
+    return checks
+
+
 def persist_quality_report(db_manager: DuckDBManager, report: DataQualityReport) -> None:
     """Persist data quality check results into `marts.data_quality_checks`."""
     db_manager.initialize()
@@ -743,6 +837,7 @@ def run_data_quality_checks(settings: Settings, *, persist: bool = True) -> Data
     checks.extend(_check_reconciliation_and_match_rates(db_manager))
     checks.extend(_check_output_model_reliability(db_manager))
     checks.extend(_check_wave2_nlp_quality(db_manager))
+    checks.extend(_check_wave3_graph_quality(db_manager))
 
     passed = sum(1 for c in checks if c.status == CheckStatus.PASS)
     warned = sum(1 for c in checks if c.status == CheckStatus.WARN)

@@ -10,11 +10,13 @@ from radar_emendas.ingestion.cgu import CGUConnector
 from radar_emendas.ingestion.ibge import IBGEConnector
 from radar_emendas.ingestion.legislature import LegislatureConnector
 from radar_emendas.ingestion.pncp import PNCPConnector
+from radar_emendas.ingestion.rfb import RFBCNPJConnector
 from radar_emendas.ingestion.transferegov import (
     TransferegovConnector,
     TransferegovWorkplansConnector,
 )
 from radar_emendas.ingestion.tse import TSEConnector
+from radar_emendas.ingestion.tse_campaign import TSECampaignConnector
 
 __all__ = [
     "BaseConnector",
@@ -23,6 +25,8 @@ __all__ = [
     "IngestionArtifact",
     "LegislatureConnector",
     "PNCPConnector",
+    "RFBCNPJConnector",
+    "TSECampaignConnector",
     "TSEConnector",
     "TransferegovConnector",
     "TransferegovWorkplansConnector",

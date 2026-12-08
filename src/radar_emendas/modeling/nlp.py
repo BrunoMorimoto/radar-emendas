@@ -540,3 +540,32 @@ def max_cnae_cosine_similarity(
             similarity = float(np.dot(contract_embedding, cnae_vec) / (contract_norm * cnae_norm))
         best_similarity = max(best_similarity, similarity)
     return best_similarity
+
+
+def compute_cnae_text_alignment(
+    object_texts: list[str],
+    cnae_descriptions: list[str],
+) -> float:
+    """Compute max cosine similarity between object descriptions and all CNAE descriptions.
+
+    Evaluates primary and all secondary CNAEs via character n-gram TF-IDF vectors so
+    legitimate secondary-CNAE executions are never misclassified as mismatches.
+    """
+    cleaned_objects = [normalize_text(text) for text in object_texts if normalize_text(text)]
+    cleaned_cnaes = [normalize_text(desc) for desc in cnae_descriptions if normalize_text(desc)]
+    if not cleaned_objects or not cleaned_cnaes:
+        return 0.0
+
+    from sklearn.feature_extraction.text import TfidfVectorizer
+
+    combined_obj = " ".join(cleaned_objects)
+    corpus = [combined_obj, *cleaned_cnaes]
+    try:
+        matrix = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5)).fit_transform(corpus)
+    except ValueError:
+        return 0.0
+
+    dense = matrix.toarray()
+    obj_vec = dense[0]
+    cnae_vecs = [dense[i] for i in range(1, dense.shape[0])]
+    return round(max_cnae_cosine_similarity(obj_vec, cnae_vecs), 4)

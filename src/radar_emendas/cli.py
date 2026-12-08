@@ -17,14 +17,17 @@ from radar_emendas.analytics.metrics import (
 from radar_emendas.config import Settings
 from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
 from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
+from radar_emendas.features.pipeline_wave3 import run_wave3_graph_pipeline
 from radar_emendas.ingestion import (
     CGUConnector,
     IBGEConnector,
     IngestionArtifact,
     LegislatureConnector,
     PNCPConnector,
+    RFBCNPJConnector,
     TransferegovConnector,
     TransferegovWorkplansConnector,
+    TSECampaignConnector,
     TSEConnector,
     record_ingestion_artifacts,
 )
@@ -33,9 +36,11 @@ from radar_emendas.prescriptive.optimizer import AuditOptimizationConstraints
 from radar_emendas.processing.database import DuckDBManager
 from radar_emendas.processing.marts import build_wave1_marts
 from radar_emendas.processing.marts_wave2 import build_wave2_marts
+from radar_emendas.processing.marts_wave3 import build_wave3_marts
 from radar_emendas.processing.quality import CheckStatus, run_data_quality_checks
 from radar_emendas.processing.staging import run_staging_pipeline
 from radar_emendas.processing.staging_wave2 import run_wave2_staging_pipeline
+from radar_emendas.processing.staging_wave3 import run_wave3_staging_pipeline
 
 app = typer.Typer(
     name="radar-emendas",
@@ -46,7 +51,8 @@ logger = logging.getLogger(__name__)
 
 WAVE1_SOURCES: tuple[str, ...] = ("ibge", "legislature", "transferegov", "cgu", "tse")
 WAVE2_SOURCES: tuple[str, ...] = ("transferegov_workplans", "pncp")
-VALID_SOURCES: tuple[str, ...] = (*WAVE1_SOURCES, *WAVE2_SOURCES)
+WAVE3_SOURCES: tuple[str, ...] = ("rfb", "tse_campaign")
+VALID_SOURCES: tuple[str, ...] = (*WAVE1_SOURCES, *WAVE2_SOURCES, *WAVE3_SOURCES)
 
 
 def _parse_int_csv(raw_value: str) -> tuple[int, ...]:
@@ -146,11 +152,46 @@ def _select_priority_pncp_cnpjs(settings: Settings, top_n: int) -> tuple[str, ..
     return tuple(str(r[0]) for r in rows if r[0])
 
 
+def _select_priority_rfb_cnpjs(settings: Settings, top_n: int) -> tuple[str, ...]:
+    if not settings.duckdb_path.exists():
+        return ()
+    manager = DuckDBManager(settings.duckdb_path)
+    has_fav = bool(
+        manager.query_fetchall(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'marts' AND table_name = 'fct_amendments_favorecidos'"
+        )
+    )
+    if not has_fav:
+        return ()
+    rows = manager.query_fetchall(
+        """
+        SELECT favorecido_cnpj
+        FROM marts.fct_amendments_favorecidos
+        WHERE favorecido_cnpj IS NOT NULL
+            AND legal_nature IS NOT NULL
+            AND legal_nature NOT LIKE '%Público%'
+            AND legal_nature NOT LIKE '%Autarquia%'
+            AND legal_nature NOT IN (
+                'Município',
+                'Estado ou Distrito Federal',
+                'Sociedade de Economia Mista',
+                'Empresa Pública'
+            )
+        GROUP BY favorecido_cnpj
+        ORDER BY SUM(amount_received_brl) DESC
+        LIMIT ?
+        """,
+        [int(top_n)],
+    )
+    return tuple(str(r[0]) for r in rows if r[0])
+
+
 @app.command("ingest")
 def ingest(
     source: str = typer.Option(
         "all",
-        help="Comma-separated sources, `all` (Wave 1), or `wave2`.",
+        help="Comma-separated sources, `all` (Wave 1), `wave2`, or `wave3`.",
     ),
     years: str = typer.Option(
         "2023,2024,2025",
@@ -169,6 +210,11 @@ def ingest(
         min=1,
         help="Number of top atypical municipal CNPJs to fetch from PNCP.",
     ),
+    rfb_top_n: int = typer.Option(
+        50,
+        min=1,
+        help="Number of top private beneficiary CNPJs to enrich via BrasilAPI (RFB).",
+    ),
     pncp_start: str = typer.Option("20240101", help="PNCP start date (YYYYMMDD)."),
     pncp_end: str = typer.Option("20241231", help="PNCP end date (YYYYMMDD)."),
     force: bool = typer.Option(
@@ -177,7 +223,7 @@ def ingest(
         help="Re-download raw files even if they already exist locally.",
     ),
 ) -> None:
-    """Download immutable Wave 1/2 raw snapshots and log SHA-256 checksums to DuckDB."""
+    """Download immutable Wave 1/2/3 raw snapshots and log SHA-256 checksums to DuckDB."""
     settings = Settings()
     configure_logging(settings.log_level)
     settings.ensure_directories()
@@ -187,6 +233,8 @@ def ingest(
         requested = list(WAVE1_SOURCES)
     elif source_arg == "wave2":
         requested = list(WAVE2_SOURCES)
+    elif source_arg == "wave3":
+        requested = list(WAVE3_SOURCES)
     else:
         requested = [s.strip().lower() for s in source.split(",") if s.strip()]
     unknown = [s for s in requested if s not in VALID_SOURCES]
@@ -246,6 +294,21 @@ def ingest(
                 start_date=pncp_start,
                 end_date=pncp_end,
                 timeout_seconds=max(settings.http_timeout_seconds, 60.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "rfb" in requested:
+        target_cnpjs = _select_priority_rfb_cnpjs(settings, rfb_top_n)
+        artifacts.extend(
+            RFBCNPJConnector(
+                cnpjs=target_cnpjs,
+                timeout_seconds=min(settings.http_timeout_seconds, 30.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "tse_campaign" in requested:
+        artifacts.extend(
+            TSECampaignConnector(
+                election_years=tse_years,
+                timeout_seconds=max(settings.http_timeout_seconds, 300.0),
             ).fetch(settings.raw_dir, force=force)
         )
 
@@ -321,6 +384,23 @@ def build_wave2(
     typer.echo(
         json.dumps(
             {"staging": staging_counts, "marts": mart_counts, "features": nlp_counts},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+
+@app.command("build-wave3")
+def build_wave3() -> None:
+    """Run Wave 3 Staging, DuckDB Marts, igraph network metrics, and all-CNAE alignment."""
+    settings = Settings()
+    configure_logging(settings.log_level)
+    staging_counts = run_wave3_staging_pipeline(settings)
+    mart_counts = build_wave3_marts(settings)
+    graph_counts = run_wave3_graph_pipeline(settings)
+    typer.echo(
+        json.dumps(
+            {"staging": staging_counts, "marts": mart_counts, "features": graph_counts},
             indent=2,
             ensure_ascii=False,
         )
