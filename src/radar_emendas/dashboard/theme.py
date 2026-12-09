@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from radar_emendas.analytics import HeroFundingSplit, PixUFGrowthRow
+from radar_emendas.analytics import HeadlineFindings, HeroFundingSplit, PixUFGrowthRow
 
 COCKPIT_CSS = """
 <style>
@@ -239,6 +239,105 @@ header[data-testid="stHeader"],
   color: var(--fg-2);
 }
 
+.re-headline-box {
+  background: linear-gradient(135deg, rgba(224, 90, 71, 0.09), rgba(21, 20, 18, 0.95));
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--pix);
+  border-radius: 10px;
+  padding: 0.85rem 1.1rem;
+  margin-bottom: 0.85rem;
+}
+
+.re-headline-title {
+  font-family: 'Faustina', Georgia, serif;
+  font-size: 1.24rem;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--fg);
+  margin: 0;
+}
+
+.re-headline-sub {
+  font-size: 0.82rem;
+  color: var(--fg-2);
+  margin-top: 0.25rem;
+}
+
+.re-quote {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 2px solid rgba(250, 250, 249, 0.28);
+  border-radius: 0 8px 8px 0;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.5rem;
+}
+
+.re-integrity-strip {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.38rem 0.95rem;
+  margin-bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.76rem;
+  color: var(--fg-3);
+  flex-wrap: wrap;
+}
+
+.re-findings-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+}
+
+.re-findings-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+}
+
+@media (max-width: 980px) {
+  .re-findings-grid,
+  .re-findings-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.re-finding-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.72rem 0.9rem;
+}
+
+.re-finding-label {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  color: var(--fg-3);
+  font-weight: 600;
+}
+
+.re-finding-value {
+  font-size: 1.48rem;
+  font-weight: 600;
+  line-height: 1.15;
+  margin-top: 0.22rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.re-finding-sub {
+  font-size: 0.75rem;
+  color: var(--fg-2);
+  margin-top: 0.22rem;
+  line-height: 1.3;
+}
+
 .re-footer {
   border-top: 1px solid var(--border);
   margin-top: 1.4rem;
@@ -329,22 +428,22 @@ def render_hero_duel_bar(
 <div class="re-hero-wrap">
   <div class="re-hero-top">
     <div class="re-hero-side">
-      <span class="re-hero-label" style="color:#E05A47;">Emendas Pix · Transferegov</span>
+      <span class="re-hero-label" style="color:#E05A47;">Emendas Pix (repasse direto)</span>
       <span class="re-hero-pct">{pix_pct_str}</span>
       <span class="re-hero-brl">{html.escape(format_brl(split.pix_total_brl, compact=True))}</span>
     </div>
     <div style="text-align:center;">
       <div class="re-serif" style="font-size:1.25rem;">
-        Volume Executado · {esc_year}
+        Dinheiro mapeado · {esc_year}
       </div>
       <div class="tn" style="font-size:0.78rem;color:#A6A39C;">
         {html.escape(format_brl(split.combined_total_brl, compact=True))} ·
         {html.escape(format_int(split.municipalities_covered))} municípios ·
-        {html.escape(format_int(split.outliers_count))} coortes atípicas
+        {html.escape(format_int(split.outliers_count))} casos fora da curva
       </div>
     </div>
     <div class="re-hero-side" style="text-align:right;align-items:flex-end;">
-      <span class="re-hero-label" style="color:#60A5FA;">Demais Emendas · CGU</span>
+      <span class="re-hero-label" style="color:#60A5FA;">Emendas tradicionais (CGU)</span>
       <span class="re-hero-pct">{cgu_pct_str}</span>
       <span class="re-hero-brl">{html.escape(format_brl(split.cgu_total_brl, compact=True))}</span>
     </div>
@@ -356,15 +455,101 @@ def render_hero_duel_bar(
   </div>
   <div class="re-apur-row">
     <span class="tn" style="color:#3DD68C;font-weight:600;">
-      Base validada · {quality_passed}/{quality_total} checks ({esc_status})
+      Dados verificados · {quality_passed}/{quality_total} checagens ({esc_status})
     </span>
     <div class="re-apur-track">
       <div class="re-apur-fill" style="width:{qual_pct:.1f}%;"></div>
     </div>
-    <span class="tn">Prioridade alta: {html.escape(format_int(split.high_priority_count))}</span>
+    <span class="tn">
+      {html.escape(format_int(split.high_priority_count))} casos de atenção alta
+    </span>
   </div>
 </div>
 """
+
+
+def render_integrity_strip(
+    quality_passed: int,
+    quality_total: int,
+    quality_status: str,
+    *,
+    scope_text: str,
+) -> str:
+    """Render a slim global verification strip replacing the oversized hero duel banner."""
+    qual_pct = (100.0 * quality_passed / quality_total) if quality_total > 0 else 0.0
+    esc_status = html.escape(quality_status)
+    esc_scope = html.escape(scope_text)
+    badge_color = "#3DD68C" if quality_status == "PASS" else "#F59E0B"
+    return (
+        '<div class="re-integrity-strip">'
+        f'<span class="tn" style="color:{badge_color};font-weight:600;">'
+        f"Dados verificados · {quality_passed}/{quality_total} checagens ({esc_status})</span>"
+        '<div class="re-apur-track">'
+        f'<div class="re-apur-fill" style="width:{qual_pct:.1f}%;background:{badge_color};"></div>'
+        "</div>"
+        f'<span class="tn">Recorte ativo: <b style="color:#FAFAF9;">{esc_scope}</b></span>'
+        "</div>"
+    )
+
+
+def render_findings_grid_html(findings: HeadlineFindings) -> str:
+    """Render the 4 citizen-readable headline discovery cards inside Tab 1."""
+    pix_growth_part = (
+        f" · Pix subiu {_ptbr_num(findings.pix_growth_multiple, 1)}×"
+        if findings.pix_growth_multiple and findings.pix_growth_multiple >= 1.2
+        else f" · {findings.year_label}"
+    )
+    card1_sub = f"em {format_int(findings.municipalities_count)} municípios{pix_growth_part}"
+
+    if findings.vague_workplans_pct is not None and findings.workplans_evaluated > 0:
+        card2_val = f"{_ptbr_num(findings.vague_workplans_pct, 1)}%"
+        card2_sub = (
+            f"{format_int(findings.vague_workplans_count)} de "
+            f"{format_int(findings.workplans_evaluated)} planos sem meta/local claros"
+        )
+    else:
+        card2_val = "—"
+        card2_sub = "Sem textos de plano avaliados neste recorte"
+
+    card3_val = format_brl(findings.zero_vote_total_brl, compact=True)
+    if findings.zero_vote_total_brl > 0:
+        card3_sub = (
+            f"{format_int(findings.zero_vote_authors_count)} parlamentares em "
+            f"{format_int(findings.zero_vote_municipalities_count)} cidades (TSE)"
+        )
+    else:
+        card3_sub = "Nenhum repasse com 0 votos identificado neste recorte"
+
+    card4_val = f"{format_int(findings.outlier_municipalities_count)} cidades"
+    if findings.outlier_municipalities_count > 0:
+        card4_sub = (
+            f"{format_brl(findings.outlier_total_brl, compact=True)} "
+            f"muito acima do padrão do porte"
+        )
+    else:
+        card4_sub = "Nenhuma cidade muito acima do padrão neste recorte"
+
+    cards = [
+        (
+            "Dinheiro rastreado",
+            format_brl(findings.total_tracked_brl, compact=True),
+            card1_sub,
+            "#60A5FA",
+        ),
+        ("Planos pouco detalhados", card2_val, card2_sub, "#F59E0B"),
+        ("Enviado onde tiveram 0 votos", card3_val, card3_sub, "#E05A47"),
+        ("Cidades fora da curva", card4_val, card4_sub, "#E05A47"),
+    ]
+    rendered = []
+    for label, val, sub, color in cards:
+        rendered.append(
+            f'<div class="re-finding-card" style="border-top:2px solid {color};">'
+            f'<div class="re-finding-label">{html.escape(label)}</div>'
+            f'<div class="re-finding-value" style="color:{color};">{html.escape(val)}</div>'
+            f'<div class="re-finding-sub">{html.escape(sub)}</div>'
+            "</div>"
+        )
+    return f'<div class="re-findings-grid">{"".join(rendered)}</div>'
 
 
 def render_growth_bars_html(rows: list[PixUFGrowthRow], max_rows: int = 10) -> str:

@@ -10,7 +10,9 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from radar_emendas.analytics import (
+    get_headline_findings,
     get_hero_funding_split,
+    get_municipality_dossier,
     get_municipality_map_metrics,
     get_pix_growth_summary,
     get_uf_map_metrics,
@@ -25,8 +27,10 @@ from radar_emendas.dashboard.geo import (
 from radar_emendas.dashboard.theme import (
     format_brl,
     format_int,
+    render_findings_grid_html,
     render_growth_bars_html,
     render_hero_duel_bar,
+    render_integrity_strip,
     render_kpi_card,
 )
 from radar_emendas.processing.database import DuckDBManager
@@ -255,6 +259,41 @@ def seeded_dashboard_settings(tmp_path: Path) -> Settings:
     _seed_table(
         db,
         scratch,
+        "features.workplan_nlp_scored",
+        pl.DataFrame(
+            [
+                {
+                    "workplan_key": "wp_real_1",
+                    "fiscal_year": 2025,
+                    "source_system": "transferegov_pix",
+                    "ibge_code": "1100015",
+                    "uf": "RO",
+                    "amount_brl": 1_500_000.0,
+                    "inferred_theme": "infraestrutura_pavimentacao",
+                    "specificity_score": 3.75,
+                    "vagueness_index": 25.0,
+                    "is_placeholder_text": False,
+                    "object_text": "Pavimentacao asfaltica de 2 km na Avenida Brasil",
+                },
+                {
+                    "workplan_key": "wp_placeholder_1",
+                    "fiscal_year": 2025,
+                    "source_system": "cgu_workplan",
+                    "ibge_code": "1100015",
+                    "uf": "RO",
+                    "amount_brl": 3_500_000.0,
+                    "inferred_theme": "outros",
+                    "specificity_score": 0.0,
+                    "vagueness_index": 100.0,
+                    "is_placeholder_text": True,
+                    "object_text": "Esse Plano de Trabalho possui mais de um executor e objeto.",
+                },
+            ]
+        ),
+    )
+    _seed_table(
+        db,
+        scratch,
         "features.counterfactual_reallocation",
         pl.DataFrame(
             [
@@ -323,6 +362,24 @@ def test_dashboard_analytics_services(seeded_dashboard_settings: Settings) -> No
     assert any(h.entity_type == "supplier" and h.entity_id == "11724877000141" for h in hits_sup)
     hits_parl = search_entities(seeded_dashboard_settings, "DEPUTADO EXEMPLO")
     assert any(h.entity_type == "parliamentarian" for h in hits_parl)
+
+    dossier = get_municipality_dossier(seeded_dashboard_settings, "1100015")
+    assert dossier is not None
+    assert len(dossier.cohorts) >= 1
+    assert dossier.cohorts[0].peer_per_capita_ratio is not None
+    assert len(dossier.workplan_samples) == 1
+    assert "Avenida Brasil" in dossier.workplan_samples[0].object_text
+    assert len(dossier.top_authors) == 1
+    assert dossier.top_authors[0].zero_vote_municipality is True
+
+    findings = get_headline_findings(seeded_dashboard_settings)
+    assert findings.total_tracked_brl == pytest.approx(10_000_000.0)
+    assert findings.municipalities_count == 2
+    assert findings.workplans_evaluated == 1  # placeholder row excluded
+    assert findings.vague_workplans_count == 0
+    assert findings.zero_vote_total_brl == pytest.approx(2_000_000.0)
+    assert findings.outlier_municipalities_count == 1
+    assert findings.pix_growth_multiple == pytest.approx(4.0)
 
 
 def test_geo_loader_caches_and_maps_uf(tmp_path: Path) -> None:
@@ -393,6 +450,15 @@ def test_theme_formatters_and_escaping() -> None:
     assert "re-hero-wrap" in hero_html
     assert "Sem séries" in render_growth_bars_html([])
 
+    strip = render_integrity_strip(26, 26, "PASS", scope_text="<script>BR</script>")
+    assert "<script>" not in strip
+    assert "&lt;script&gt;BR&lt;/script&gt;" in strip
+    grid = render_findings_grid_html(
+        get_headline_findings(Settings(data_dir=Path("nonexistent_dir_xyz")))
+    )
+    assert "re-findings-grid" in grid
+    assert "Dinheiro rastreado" in grid
+
 
 def test_streamlit_apptest_renders_all_tabs(
     seeded_dashboard_settings: Settings,
@@ -404,6 +470,26 @@ def test_streamlit_apptest_renders_all_tabs(
     at.run()
     assert not at.exception
 
-    for tab_name in ("Fornecedores & Redes", "Impacto Causal", "Simulador", "Qualidade"):
+    # Open municipality dossier from ranking card and verify return button
+    open_btns = [b for b in at.button if b.key and b.key.startswith("open_muni_")]
+    assert len(open_btns) >= 1
+    open_btns[0].click().run()
+    assert not at.exception
+    at.button(key="back_to_ranking").click().run()
+    assert not at.exception
+
+    for tab_name in (
+        "Quem recebe os contratos?",
+        "O dinheiro melhora a cidade?",
+        "Bastidores & Auditoria",
+    ):
         at.segmented_control(key="top_nav_tabs").set_value(tab_name).run()
         assert not at.exception
+
+    at.segmented_control(key="top_nav_tabs").set_value("O dinheiro melhora a cidade?").run()
+    at.segmented_control(key="impact_tab_sub_mode").set_value("Simular redistribuição").run()
+    assert not at.exception
+
+    at.segmented_control(key="top_nav_tabs").set_value("Bastidores & Auditoria").run()
+    at.segmented_control(key="audit_tab_sub_mode").set_value("Planejador de auditoria").run()
+    assert not at.exception

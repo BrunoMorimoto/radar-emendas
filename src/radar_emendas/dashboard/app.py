@@ -7,13 +7,13 @@ import html
 import streamlit as st
 
 from radar_emendas.analytics import (
-    get_hero_funding_split,
+    get_headline_findings,
     get_latest_quality_report,
     get_wave1_filter_options,
     search_entities,
 )
 from radar_emendas.config import Settings
-from radar_emendas.dashboard.theme import COCKPIT_CSS, render_hero_duel_bar
+from radar_emendas.dashboard.theme import COCKPIT_CSS, render_integrity_strip
 from radar_emendas.dashboard.views import (
     render_causal_tab,
     render_municipalities_tab,
@@ -29,11 +29,10 @@ st.set_page_config(
 )
 
 TABS: list[str] = [
-    "Municípios",
-    "Fornecedores & Redes",
-    "Impacto Causal",
-    "Simulador",
-    "Qualidade",
+    "Para onde vai o dinheiro?",
+    "Quem recebe os contratos?",
+    "O dinheiro melhora a cidade?",
+    "Bastidores & Auditoria",
 ]
 
 
@@ -43,13 +42,13 @@ def _cached_quality(db_path: str, data_dir: str) -> dict[str, object]:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _cached_hero(
+def _cached_findings(
     db_path: str,
     data_dir: str,
     fiscal_year: int | None,
     uf: str | None,
 ) -> dict[str, object]:
-    return get_hero_funding_split(
+    return get_headline_findings(
         Settings(data_dir=data_dir),
         fiscal_year=fiscal_year,
         uf=uf,
@@ -91,34 +90,34 @@ def main() -> None:
     settings = Settings()
     options = get_wave1_filter_options(settings)
 
-    h_brand, h_tabs, h_search = st.columns([1.45, 3.15, 1.4], gap="small")
+    h_brand, h_search = st.columns([2.4, 1.3], gap="medium")
     with h_brand:
         st.markdown(
             '<div class="re-brand">Radar Emendas</div>'
-            '<div class="re-sub">Auditoria, Redes & Inferência Causal · Brasil</div>',
+            '<div class="re-sub">Para onde vai o dinheiro das emendas no Brasil</div>',
             unsafe_allow_html=True,
         )
-    with h_tabs:
-        current_tab = st.session_state.get("active_tab", TABS[0])
-        picked_tab = st.segmented_control(
-            "Navegação",
-            options=TABS,
-            default=current_tab if current_tab in TABS else TABS[0],
-            label_visibility="collapsed",
-            key="top_nav_tabs",
-        )
-        if picked_tab and picked_tab != st.session_state.get("active_tab"):
-            st.session_state["active_tab"] = picked_tab
-            _sync_query_params()
-            st.rerun()
     with h_search:
         query_text = st.text_input(
             "Busca rápida",
             value="",
-            placeholder="Buscar município, CNPJ ou autor...",
+            placeholder="Buscar cidade, CNPJ ou parlamentar...",
             label_visibility="collapsed",
             key="cockpit_quick_search",
         )
+
+    current_tab = st.session_state.get("active_tab", TABS[0])
+    picked_tab = st.segmented_control(
+        "Navegação",
+        options=TABS,
+        default=current_tab if current_tab in TABS else TABS[0],
+        label_visibility="collapsed",
+        key="top_nav_tabs",
+    )
+    if picked_tab and picked_tab != st.session_state.get("active_tab"):
+        st.session_state["active_tab"] = picked_tab
+        _sync_query_params()
+        st.rerun()
 
     if query_text.strip() and len(query_text.strip()) >= 2:
         hits = search_entities(settings, query_text, limit=6)
@@ -127,31 +126,31 @@ def main() -> None:
             for idx, hit in enumerate(hits[:4]):
                 with btn_cols[idx]:
                     icon = (
-                        "Município"
+                        "Cidade"
                         if hit.entity_type == "municipality"
-                        else ("Fornecedor" if hit.entity_type == "supplier" else "Autor")
+                        else ("Empresa" if hit.entity_type == "supplier" else "Autor")
                     )
                     if st.button(
                         f"{icon}: {hit.label}",
                         key=f"hit_{idx}_{hit.entity_type}_{hit.entity_id}",
-                        use_container_width=True,
+                        width="stretch",
                     ):
                         if hit.entity_type == "municipality":
-                            st.session_state["active_tab"] = "Municípios"
+                            st.session_state["active_tab"] = "Para onde vai o dinheiro?"
                             st.session_state["selected_ibge"] = hit.entity_id
                             st.session_state["selected_uf"] = hit.uf
                         elif hit.entity_type == "supplier":
-                            st.session_state["active_tab"] = "Fornecedores & Redes"
+                            st.session_state["active_tab"] = "Quem recebe os contratos?"
                             st.session_state["selected_cnpj"] = hit.entity_id
                         else:
-                            st.session_state["active_tab"] = "Municípios"
+                            st.session_state["active_tab"] = "Para onde vai o dinheiro?"
                             st.session_state["selected_uf"] = hit.uf
                         _sync_query_params()
                         st.rerun()
         else:
             st.caption("Nenhum resultado encontrado para a busca.")
 
-    from radar_emendas.analytics import HeroFundingSplit
+    from radar_emendas.analytics import HeadlineFindings
     from radar_emendas.processing.quality import DataQualityReport
 
     selected_year: int | None = st.session_state.get("selected_year")
@@ -161,20 +160,20 @@ def main() -> None:
 
     dq_dict = _cached_quality(str(settings.duckdb_path), str(settings.data_dir))
     dq_report = DataQualityReport.model_validate(dq_dict)
-    hero_dict = _cached_hero(
+    findings_dict = _cached_findings(
         str(settings.duckdb_path),
         str(settings.data_dir),
         selected_year,
         selected_uf,
     )
-    hero_split = HeroFundingSplit.model_validate(hero_dict)
+    findings = HeadlineFindings.model_validate(findings_dict)
 
     st.markdown(
-        render_hero_duel_bar(
-            hero_split,
+        render_integrity_strip(
             quality_passed=dq_report.passed_count,
             quality_total=len(dq_report.checks),
             quality_status=dq_report.overall_status.value,
+            scope_text=f"{findings.scope_label} · {findings.year_label}",
         ),
         unsafe_allow_html=True,
     )
@@ -182,28 +181,63 @@ def main() -> None:
     _sync_query_params()
 
     active_tab = st.session_state.get("active_tab", TABS[0])
-    if active_tab == "Municípios":
+    if active_tab == "Para onde vai o dinheiro?":
         render_municipalities_tab(
             settings,
             available_years=options.fiscal_years,
             selected_year=selected_year,
             selected_uf=selected_uf,
             selected_ibge=selected_ibge,
+            findings=findings,
         )
-    elif active_tab == "Fornecedores & Redes":
+    elif active_tab == "Quem recebe os contratos?":
         render_suppliers_tab(settings, selected_cnpj=selected_cnpj)
-    elif active_tab == "Impacto Causal":
-        render_causal_tab(settings)
-    elif active_tab == "Simulador":
-        render_simulator_tab(settings, selected_year=selected_year, selected_uf=selected_uf)
+    elif active_tab == "O dinheiro melhora a cidade?":
+        sub_impact = st.segmented_control(
+            "Visão",
+            options=["Impacto em Educação e Saúde", "Simular redistribuição"],
+            default="Impacto em Educação e Saúde",
+            label_visibility="collapsed",
+            key="impact_tab_sub_mode",
+        )
+        if sub_impact == "Simular redistribuição":
+            render_simulator_tab(
+                settings,
+                selected_year=selected_year,
+                selected_uf=selected_uf,
+                forced_mode="Realocação Contrafactual",
+                key_prefix="impact_sim",
+            )
+        else:
+            render_causal_tab(settings)
     else:
-        render_quality_tab(settings, dq_report)
+        sub_audit = st.segmented_control(
+            "Bastidores",
+            options=["Qualidade dos dados (26 checagens)", "Planejador de auditoria"],
+            default="Qualidade dos dados (26 checagens)",
+            label_visibility="collapsed",
+            key="audit_tab_sub_mode",
+        )
+        if sub_audit == "Planejador de auditoria":
+            render_simulator_tab(
+                settings,
+                selected_year=selected_year,
+                selected_uf=selected_uf,
+                forced_mode="Carteira de Auditoria (MILP)",
+                key_prefix="audit_sim",
+            )
+        else:
+            render_quality_tab(settings, dq_report)
 
+    footer_note = (
+        "Receber mais que cidades parecidas é um sinal para fiscalizar — "
+        "não é prova de irregularidade"
+    )
     st.markdown(
         '<div class="re-footer">'
         "<span>Fontes oficiais: Transferegov · CGU · IBGE · TSE · "
-        "PNCP · RFB · INEP · DATASUS</span>"
-        f"<span>{html.escape('Atipicidade estatística ≠ prova jurídica de irregularidade')}</span>"
+        "PNCP · Receita Federal · INEP · DATASUS</span>"
+        f"<span>{html.escape(footer_note)}</span>"
         "</div>",
         unsafe_allow_html=True,
     )

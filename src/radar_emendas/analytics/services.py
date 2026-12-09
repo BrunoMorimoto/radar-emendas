@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 
 import polars as pl
@@ -33,6 +34,9 @@ class MunicipalityCohortRecord(BaseModel):
     fiscal_year: int
     amount_brl: float
     amount_per_capita: float | None = None
+    stratum_median_per_capita: float | None = None
+    peer_per_capita_ratio: float | None = None
+    modified_z_score: float | None = None
     atypicality_score: float
     risk_priority: str
     is_statistical_outlier: bool
@@ -40,6 +44,28 @@ class MunicipalityCohortRecord(BaseModel):
     workplans_count: int = 0
     mean_specificity_score: float | None = None
     mean_vagueness_index: float | None = None
+
+
+class MunicipalityWorkplanSample(BaseModel):
+    """Real workplan object text excerpt linked to a municipality."""
+
+    fiscal_year: int
+    source_system: str
+    amount_brl: float
+    inferred_theme: str | None = None
+    vagueness_index: float | None = None
+    object_text: str
+
+
+class MunicipalityAuthorTransfer(BaseModel):
+    """Top parliamentarian/author transfer to a municipality with TSE vote context."""
+
+    fiscal_year: int
+    author_name_norm: str
+    amount_brl: float
+    municipality_votes: int | None = None
+    zero_vote_municipality: bool = False
+    author_matched_tse: bool = False
 
 
 class MunicipalityOutcomePoint(BaseModel):
@@ -72,6 +98,8 @@ class MunicipalityDossier(BaseModel):
     population_tier: str | None = None
     cohorts: list[MunicipalityCohortRecord] = Field(default_factory=list)
     outcomes: list[MunicipalityOutcomePoint] = Field(default_factory=list)
+    workplan_samples: list[MunicipalityWorkplanSample] = Field(default_factory=list)
+    top_authors: list[MunicipalityAuthorTransfer] = Field(default_factory=list)
     reallocation: MunicipalityReallocationSummary | None = None
     methodological_disclaimer: str = METHODOLOGICAL_DISCLAIMER
 
@@ -235,6 +263,7 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                 """
                 SELECT
                     source_system, fiscal_year, amount_brl, amount_per_capita,
+                    stratum_median, modified_z_score,
                     atypicality_score, risk_priority, is_statistical_outlier,
                     top_contributing_features, COALESCE(workplans_count, 0),
                     mean_specificity_score, mean_vagueness_index
@@ -249,6 +278,7 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                 """
                 SELECT
                     source_system, fiscal_year, amount_brl, amount_per_capita,
+                    stratum_median, modified_z_score,
                     atypicality_score, risk_priority, is_statistical_outlier,
                     top_contributing_features, 0, NULL, NULL
                 FROM features.municipality_year_scored
@@ -261,19 +291,36 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
             cohort_rows = []
 
         for r in cohort_rows:
+            amount_pc = float(r[3]) if r[3] is not None else None
+            stratum_med = float(r[4]) if r[4] is not None else None
+            stratum_median_pc = (
+                round(max(math.expm1(stratum_med), 0.0), 2) if stratum_med is not None else None
+            )
+            peer_ratio = (
+                round(amount_pc / stratum_median_pc, 2)
+                if (
+                    amount_pc is not None
+                    and stratum_median_pc is not None
+                    and stratum_median_pc > 0.0
+                )
+                else None
+            )
             cohorts.append(
                 MunicipalityCohortRecord(
                     source_system=str(r[0]),
                     fiscal_year=int(r[1]),
                     amount_brl=float(r[2]),
-                    amount_per_capita=float(r[3]) if r[3] is not None else None,
-                    atypicality_score=float(r[4]),
-                    risk_priority=str(r[5]),
-                    is_statistical_outlier=bool(r[6]),
-                    top_contributing_features=str(r[7]) if r[7] is not None else None,
-                    workplans_count=int(r[8] or 0),
-                    mean_specificity_score=float(r[9]) if r[9] is not None else None,
-                    mean_vagueness_index=float(r[10]) if r[10] is not None else None,
+                    amount_per_capita=amount_pc,
+                    stratum_median_per_capita=stratum_median_pc,
+                    peer_per_capita_ratio=peer_ratio,
+                    modified_z_score=float(r[5]) if r[5] is not None else None,
+                    atypicality_score=float(r[6]),
+                    risk_priority=str(r[7]),
+                    is_statistical_outlier=bool(r[8]),
+                    top_contributing_features=str(r[9]) if r[9] is not None else None,
+                    workplans_count=int(r[10] or 0),
+                    mean_specificity_score=float(r[11]) if r[11] is not None else None,
+                    mean_vagueness_index=float(r[12]) if r[12] is not None else None,
                 )
             )
 
@@ -295,6 +342,71 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                         ideb_anos_iniciais=float(r[1]) if r[1] is not None else None,
                         ideb_anos_finais=float(r[2]) if r[2] is not None else None,
                         infant_mortality_rate=float(r[3]) if r[3] is not None else None,
+                    )
+                )
+
+        workplan_samples: list[MunicipalityWorkplanSample] = []
+        if _has_table(settings, "features", "workplan_nlp_scored"):
+            wp_rows = conn.execute(
+                """
+                SELECT
+                    MAX(fiscal_year) AS fiscal_year,
+                    ANY_VALUE(source_system) AS source_system,
+                    MAX(amount_brl) AS amount_brl,
+                    ANY_VALUE(inferred_theme) AS inferred_theme,
+                    AVG(vagueness_index) AS vagueness_index,
+                    ANY_VALUE(TRIM(object_text)) AS object_text
+                FROM features.workplan_nlp_scored
+                WHERE ibge_code = ?
+                    AND object_text IS NOT NULL
+                    AND LENGTH(TRIM(object_text)) >= 12
+                    AND NOT COALESCE(is_placeholder_text, FALSE)
+                GROUP BY LOWER(TRIM(object_text))
+                ORDER BY MAX(amount_brl) DESC, MAX(fiscal_year) DESC
+                LIMIT 6
+                """,
+                [code],
+            ).fetchall()
+            for r in wp_rows:
+                workplan_samples.append(
+                    MunicipalityWorkplanSample(
+                        fiscal_year=int(r[0]),
+                        source_system=str(r[1]),
+                        amount_brl=float(r[2] or 0.0),
+                        inferred_theme=str(r[3]) if r[3] is not None else None,
+                        vagueness_index=float(r[4]) if r[4] is not None else None,
+                        object_text=str(r[5]),
+                    )
+                )
+
+        top_authors: list[MunicipalityAuthorTransfer] = []
+        if _has_table(settings, "features", "author_electoral_disconnect"):
+            auth_rows = conn.execute(
+                """
+                SELECT
+                    fiscal_year,
+                    author_name_norm,
+                    SUM(amount_brl) AS total_amount_brl,
+                    MAX(municipality_votes) AS municipality_votes,
+                    BOOL_OR(COALESCE(zero_vote_municipality, FALSE)) AS zero_vote_municipality,
+                    BOOL_OR(COALESCE(author_matched_tse, FALSE)) AS author_matched_tse
+                FROM features.author_electoral_disconnect
+                WHERE ibge_code = ?
+                GROUP BY fiscal_year, author_name_norm
+                ORDER BY total_amount_brl DESC, fiscal_year DESC
+                LIMIT 6
+                """,
+                [code],
+            ).fetchall()
+            for r in auth_rows:
+                top_authors.append(
+                    MunicipalityAuthorTransfer(
+                        fiscal_year=int(r[0]),
+                        author_name_norm=str(r[1]),
+                        amount_brl=float(r[2] or 0.0),
+                        municipality_votes=int(r[3]) if r[3] is not None else None,
+                        zero_vote_municipality=bool(r[4]),
+                        author_matched_tse=bool(r[5]),
                     )
                 )
 
@@ -327,6 +439,8 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
         population_tier=str(m[5]) if m[5] is not None else None,
         cohorts=cohorts,
         outcomes=outcomes,
+        workplan_samples=workplan_samples,
+        top_authors=top_authors,
         reallocation=reallocation,
     )
 
@@ -718,6 +832,27 @@ class HeroFundingSplit(BaseModel):
     year_label: str
 
 
+class HeadlineFindings(BaseModel):
+    """Four citizen-readable headline discoveries reacting to year and UF filters."""
+
+    year_label: str = "2020–2025"
+    scope_label: str = "Brasil"
+    total_tracked_brl: float = 0.0
+    municipalities_count: int = 0
+    pix_total_brl: float = 0.0
+    cgu_total_brl: float = 0.0
+    pix_growth_multiple: float | None = None
+    workplans_evaluated: int = 0
+    vague_workplans_count: int = 0
+    vague_workplans_pct: float | None = None
+    zero_vote_total_brl: float = 0.0
+    zero_vote_authors_count: int = 0
+    zero_vote_municipalities_count: int = 0
+    outlier_cohorts_count: int = 0
+    outlier_municipalities_count: int = 0
+    outlier_total_brl: float = 0.0
+
+
 class PixYearPoint(BaseModel):
     """Annual Transferegov Emendas Pix volume trajectory point."""
 
@@ -832,6 +967,163 @@ def get_hero_funding_split(
         outliers_count=int(row[3] or 0),
         high_priority_count=int(row[4] or 0),
         year_label=year_label,
+    )
+
+
+def get_headline_findings(
+    settings: Settings,
+    *,
+    fiscal_year: int | None = None,
+    uf: str | None = None,
+) -> HeadlineFindings:
+    """Compute the 4 headline citizen findings across funding, NLP clarity, votes, and outliers."""
+    uf_clean = uf.strip().upper() if uf else None
+    year_label = str(fiscal_year) if fiscal_year is not None else "2020–2025"
+    scope_label = uf_clean or "Brasil"
+
+    if not _has_table(settings, "features", "municipality_year_scored"):
+        return HeadlineFindings(year_label=year_label, scope_label=scope_label)
+
+    where_sql, params = _build_where_clause({"fiscal_year": fiscal_year, "uf": uf_clean})
+    manager = DuckDBManager(settings.duckdb_path)
+
+    with manager.connect(read_only=True) as conn:
+        m_row = conn.execute(
+            f"""
+            SELECT
+                COALESCE(SUM(amount_brl), 0.0),
+                COALESCE(
+                    SUM(CASE WHEN source_system = 'transferegov_pix' THEN amount_brl ELSE 0.0 END),
+                    0.0
+                ),
+                COALESCE(
+                    SUM(CASE WHEN source_system = 'cgu_amendments' THEN amount_brl ELSE 0.0 END),
+                    0.0
+                ),
+                COUNT(DISTINCT ibge_code),
+                COALESCE(SUM(CASE WHEN is_statistical_outlier THEN 1 ELSE 0 END), 0),
+                COUNT(DISTINCT CASE WHEN is_statistical_outlier THEN ibge_code END),
+                COALESCE(
+                    SUM(CASE WHEN is_statistical_outlier THEN amount_brl ELSE 0.0 END),
+                    0.0
+                ),
+                MIN(fiscal_year),
+                MAX(fiscal_year)
+            FROM features.municipality_year_scored
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        total_tracked = float(m_row[0] or 0.0) if m_row else 0.0
+        pix_brl = float(m_row[1] or 0.0) if m_row else 0.0
+        cgu_brl = float(m_row[2] or 0.0) if m_row else 0.0
+        munis_count = int(m_row[3] or 0) if m_row else 0
+        out_cohorts = int(m_row[4] or 0) if m_row else 0
+        out_munis = int(m_row[5] or 0) if m_row else 0
+        out_brl = float(m_row[6] or 0.0) if m_row else 0.0
+        if fiscal_year is None and m_row and m_row[7] is not None and m_row[8] is not None:
+            y0, y1 = int(m_row[7]), int(m_row[8])
+            year_label = f"{y0}–{y1}" if y0 != y1 else str(y0)
+
+        pix_growth_mult: float | None = None
+        if fiscal_year is None:
+            pix_where, pix_params = _build_where_clause(
+                {"source_system": "transferegov_pix", "uf": uf_clean}
+            )
+            pix_years = conn.execute(
+                f"""
+                SELECT fiscal_year, COALESCE(SUM(amount_brl), 0.0)
+                FROM features.municipality_year_scored
+                {pix_where}
+                GROUP BY fiscal_year
+                ORDER BY fiscal_year ASC
+                """,
+                pix_params,
+            ).fetchall()
+            if len(pix_years) >= 2 and float(pix_years[0][1] or 0.0) > 0.0:
+                pix_growth_mult = round(
+                    float(pix_years[-1][1] or 0.0) / float(pix_years[0][1]), 1
+                )
+
+        wp_eval = 0
+        wp_vague = 0
+        wp_vague_pct: float | None = None
+        if _has_table(settings, "features", "workplan_nlp_scored"):
+            wp_where_base, wp_params = _build_where_clause(
+                {"fiscal_year": fiscal_year, "uf": uf_clean}
+            )
+            placeholder_filter = "NOT COALESCE(is_placeholder_text, FALSE)"
+            wp_where = (
+                f"{wp_where_base} AND {placeholder_filter}"
+                if wp_where_base
+                else f"WHERE {placeholder_filter}"
+            )
+            wp_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN vagueness_index >= 50.0 THEN 1 ELSE 0 END), 0)
+                FROM features.workplan_nlp_scored
+                {wp_where}
+                """,
+                wp_params,
+            ).fetchone()
+            if wp_row:
+                wp_eval = int(wp_row[0] or 0)
+                wp_vague = int(wp_row[1] or 0)
+                wp_vague_pct = round(100.0 * wp_vague / wp_eval, 1) if wp_eval > 0 else None
+
+        zv_brl = 0.0
+        zv_authors = 0
+        zv_munis = 0
+        if _has_table(settings, "features", "author_electoral_disconnect"):
+            zv_where_base, zv_params = _build_where_clause(
+                {"fiscal_year": fiscal_year, "uf": uf_clean}
+            )
+            zv_guard = (
+                "author_type = 'individual' "
+                "AND COALESCE(author_matched_tse, FALSE) = TRUE "
+                "AND COALESCE(zero_vote_municipality, FALSE) = TRUE"
+            )
+            zv_where = (
+                f"{zv_where_base} AND {zv_guard}"
+                if zv_where_base
+                else f"WHERE {zv_guard}"
+            )
+            zv_row = conn.execute(
+                f"""
+                SELECT
+                    COALESCE(SUM(amount_brl), 0.0),
+                    COUNT(DISTINCT author_name_norm),
+                    COUNT(DISTINCT ibge_code)
+                FROM features.author_electoral_disconnect
+                {zv_where}
+                """,
+                zv_params,
+            ).fetchone()
+            if zv_row:
+                zv_brl = float(zv_row[0] or 0.0)
+                zv_authors = int(zv_row[1] or 0)
+                zv_munis = int(zv_row[2] or 0)
+
+    return HeadlineFindings(
+        year_label=year_label,
+        scope_label=scope_label,
+        total_tracked_brl=total_tracked,
+        municipalities_count=munis_count,
+        pix_total_brl=pix_brl,
+        cgu_total_brl=cgu_brl,
+        pix_growth_multiple=pix_growth_mult,
+        workplans_evaluated=wp_eval,
+        vague_workplans_count=wp_vague,
+        vague_workplans_pct=wp_vague_pct,
+        zero_vote_total_brl=zv_brl,
+        zero_vote_authors_count=zv_authors,
+        zero_vote_municipalities_count=zv_munis,
+        outlier_cohorts_count=out_cohorts,
+        outlier_municipalities_count=out_munis,
+        outlier_total_brl=out_brl,
     )
 
 
