@@ -15,10 +15,11 @@ from radar_emendas.analytics import (
 from radar_emendas.config import Settings
 from radar_emendas.dashboard.theme import COCKPIT_CSS
 from radar_emendas.dashboard.views import (
+    render_architecture_and_models_tab,
     render_causal_tab,
     render_municipalities_tab,
+    render_prescriptive_tab,
     render_quality_tab,
-    render_simulator_tab,
     render_suppliers_tab,
 )
 
@@ -32,6 +33,7 @@ TABS: list[str] = [
     "Para onde vai o dinheiro?",
     "Quem recebe os contratos?",
     "O dinheiro melhora a cidade?",
+    "Onde auditar e realocar?",
     "Bastidores & Auditoria",
 ]
 
@@ -107,6 +109,9 @@ def main() -> None:
         )
 
     current_tab = st.session_state.get("active_tab", TABS[0])
+    if st.session_state.get("_synced_active_tab") != current_tab:
+        st.session_state["top_nav_tabs"] = current_tab if current_tab in TABS else TABS[0]
+        st.session_state["_synced_active_tab"] = st.session_state["top_nav_tabs"]
     picked_tab = st.segmented_control(
         "Navegação",
         options=TABS,
@@ -116,6 +121,7 @@ def main() -> None:
     )
     if picked_tab and picked_tab != st.session_state.get("active_tab"):
         st.session_state["active_tab"] = picked_tab
+        st.session_state["_synced_active_tab"] = picked_tab
         _sync_query_params()
         st.rerun()
 
@@ -188,41 +194,26 @@ def main() -> None:
     elif active_tab == "Quem recebe os contratos?":
         render_suppliers_tab(settings, selected_cnpj=selected_cnpj)
     elif active_tab == "O dinheiro melhora a cidade?":
-        sub_impact = st.segmented_control(
-            "Visão",
-            options=["Impacto em Educação e Saúde", "Simular redistribuição"],
-            default="Impacto em Educação e Saúde",
-            label_visibility="collapsed",
-            key="impact_tab_sub_mode",
+        render_causal_tab(settings)
+    elif active_tab == "Onde auditar e realocar?":
+        render_prescriptive_tab(
+            settings,
+            selected_year=selected_year,
+            selected_uf=selected_uf,
         )
-        if sub_impact == "Simular redistribuição":
-            render_simulator_tab(
-                settings,
-                selected_year=selected_year,
-                selected_uf=selected_uf,
-                forced_mode="Realocação Contrafactual",
-                key_prefix="impact_sim",
-            )
-        else:
-            render_causal_tab(settings)
     else:
+        checks_lbl = f"Qualidade dos dados ({len(dq_report.checks)} checagens)"
         sub_audit = st.segmented_control(
             "Bastidores",
-            options=["Qualidade dos dados (26 checagens)", "Planejador de auditoria"],
-            default="Qualidade dos dados (26 checagens)",
+            options=["Como o projeto funciona", checks_lbl],
+            default="Como o projeto funciona",
             label_visibility="collapsed",
             key="audit_tab_sub_mode",
         )
-        if sub_audit == "Planejador de auditoria":
-            render_simulator_tab(
-                settings,
-                selected_year=selected_year,
-                selected_uf=selected_uf,
-                forced_mode="Carteira de Auditoria (MILP)",
-                key_prefix="audit_sim",
-            )
-        else:
+        if sub_audit == checks_lbl:
             render_quality_tab(settings, dq_report)
+        else:
+            render_architecture_and_models_tab(settings, dq_report)
 
     footer_note = (
         "Receber mais que cidades parecidas é um sinal para fiscalizar — "

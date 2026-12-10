@@ -23,7 +23,21 @@ _VALUE_BOUNDS: dict[str, tuple[float, float]] = {
     "ideb_anos_iniciais": (0.0, 10.0),
     "ideb_anos_finais": (0.0, 10.0),
     "infant_mortality_rate": (0.0, 500.0),
+    "gdp_per_capita_brl": (0.0, 2_000_000.0),
+    "formal_jobs_count": (0.0, 20_000_000.0),
+    "avg_monthly_wage_sm": (0.0, 50.0),
+    "idhm_2010": (0.0, 1.0),
 }
+
+
+def _classify_idhm_tier(idhm_val: float) -> str:
+    if idhm_val >= 0.80:
+        return "very_high"
+    if idhm_val >= 0.70:
+        return "high"
+    if idhm_val >= 0.60:
+        return "medium"
+    return "low"
 
 
 def _parse_outcome_float(raw_value: Any, bounds: tuple[float, float]) -> float | None:
@@ -58,11 +72,13 @@ def _load_prefix6_to_ibge7(staging_dir: Path) -> dict[str, str]:
 
 
 def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]:
-    """Normalize raw IBGE/INEP/DATASUS JSONL outcomes into `(ibge_code, year)` Parquet."""
+    """Normalize raw IBGE/INEP/DATASUS/CEMPRE JSONL outcomes into `(ibge_code, year)` Parquet."""
     outcomes_raw = raw_dir / "outcomes"
     sources = (
         outcomes_raw / "ideb_municipios.jsonl",
         outcomes_raw / "datasus_infant_mortality.jsonl",
+        outcomes_raw / "ibge_gdp_per_capita.jsonl",
+        outcomes_raw / "ibge_cempre_labor.jsonl",
     )
     existing_files = [path for path in sources if path.exists()]
     if not existing_files:
@@ -76,6 +92,14 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
         )
         return {}
 
+    panel_indicators = {
+        "ideb_anos_iniciais",
+        "ideb_anos_finais",
+        "infant_mortality_rate",
+        "gdp_per_capita_brl",
+        "formal_jobs_count",
+        "avg_monthly_wage_sm",
+    }
     aggregated: dict[tuple[str, int], dict[str, Any]] = {}
     for file_path in existing_files:
         with file_path.open("r", encoding="utf-8") as handle:
@@ -85,7 +109,7 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
                     continue
                 rec = json.loads(line_clean)
                 indicator = str(rec.get("indicator") or "").strip()
-                if indicator not in _VALUE_BOUNDS:
+                if indicator not in panel_indicators:
                     continue
                 loc6 = str(rec.get("ibge_code6") or "").strip()[:6]
                 ibge_code = prefix6_map.get(loc6)
@@ -109,6 +133,9 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
                         "ideb_anos_iniciais": None,
                         "ideb_anos_finais": None,
                         "infant_mortality_rate": None,
+                        "gdp_per_capita_brl": None,
+                        "formal_jobs_count": None,
+                        "avg_monthly_wage_sm": None,
                     },
                 )
                 row[indicator] = val
@@ -121,6 +148,9 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
             "ideb_anos_iniciais": pl.Float64,
             "ideb_anos_finais": pl.Float64,
             "infant_mortality_rate": pl.Float64,
+            "gdp_per_capita_brl": pl.Float64,
+            "formal_jobs_count": pl.Float64,
+            "avg_monthly_wage_sm": pl.Float64,
         },
     ).sort(["ibge_code", "year"])
 
@@ -128,6 +158,56 @@ def stage_municipal_outcomes(raw_dir: Path, staging_dir: Path) -> dict[str, int]
     df.write_parquet(out_path)
     logger.info("Staged %d municipality-year outcome records to %s.", df.height, out_path)
     return {"municipal_outcomes": df.height}
+
+
+def stage_municipality_idhm(raw_dir: Path, staging_dir: Path) -> dict[str, int]:
+    """Normalize static PNUD/IBGE 2010 IDHM baseline separately from longitudinal outcomes."""
+    idhm_path = raw_dir / "outcomes" / "ibge_idhm_2010.jsonl"
+    if not idhm_path.exists():
+        return {}
+
+    prefix6_map = _load_prefix6_to_ibge7(staging_dir)
+    if not prefix6_map:
+        return {}
+
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    by_ibge: dict[str, dict[str, Any]] = {}
+    with idhm_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line_clean = line.strip()
+            if not line_clean:
+                continue
+            rec = json.loads(line_clean)
+            if str(rec.get("indicator") or "").strip() != "idhm_2010":
+                continue
+            loc6 = str(rec.get("ibge_code6") or "").strip()[:6]
+            ibge_code = prefix6_map.get(loc6)
+            if not ibge_code:
+                continue
+            val = _parse_outcome_float(rec.get("value_raw"), _VALUE_BOUNDS["idhm_2010"])
+            if val is None:
+                continue
+            by_ibge[ibge_code] = {
+                "ibge_code": ibge_code,
+                "idhm_2010": val,
+                "idhm_tier": _classify_idhm_tier(val),
+            }
+
+    if not by_ibge:
+        return {}
+
+    df = pl.DataFrame(
+        list(by_ibge.values()),
+        schema={
+            "ibge_code": pl.String,
+            "idhm_2010": pl.Float64,
+            "idhm_tier": pl.String,
+        },
+    ).sort("ibge_code")
+    out_path = staging_dir / "municipality_idhm.parquet"
+    df.write_parquet(out_path)
+    logger.info("Staged %d static IDHM 2010 baseline records to %s.", df.height, out_path)
+    return {"municipality_idhm": df.height}
 
 
 def _load_key_to_ibge7(staging_dir: Path) -> dict[str, str]:
@@ -267,9 +347,10 @@ def stage_tse_mayoral_elections(raw_dir: Path, staging_dir: Path) -> dict[str, i
 
 
 def run_wave4_staging_pipeline(settings: Settings) -> dict[str, int]:
-    """Run Wave 4 Raw-to-Staging ETL pipeline for outcomes and municipal elections."""
+    """Run Wave 4 Raw-to-Staging ETL pipeline for outcomes, IDHM baseline, and elections."""
     settings.ensure_directories()
     counts: dict[str, int] = {}
     counts.update(stage_municipal_outcomes(settings.raw_dir, settings.staging_dir))
+    counts.update(stage_municipality_idhm(settings.raw_dir, settings.staging_dir))
     counts.update(stage_tse_mayoral_elections(settings.raw_dir, settings.staging_dir))
     return counts

@@ -71,8 +71,18 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
     cate_rows: list[dict[str, object]] = []
     tier_cate_map: dict[str, float] = {}
 
+    all_outcomes: tuple[str, ...] = (
+        "ideb_anos_iniciais",
+        "ideb_anos_finais",
+        "infant_mortality_rate",
+        "log_gdp_per_capita",
+        "formal_jobs_per_1k_pop",
+        "avg_monthly_wage_sm",
+    )
+    available_outcomes = tuple(c for c in all_outcomes if c in panel_df.columns)
+
     di_configs: list[tuple[str, int, tuple[str, ...]]] = [
-        ("high_pix_exposure", 2023, ("ideb_anos_iniciais", "ideb_anos_finais")),
+        ("high_pix_exposure", 2023, available_outcomes),
     ]
     if (
         "high_pix_2021_exposure" in panel_df.columns
@@ -82,9 +92,14 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
             (
                 "high_pix_2021_exposure",
                 2021,
-                ("ideb_anos_iniciais", "ideb_anos_finais", "infant_mortality_rate"),
+                available_outcomes,
             )
         )
+
+    use_2021_for_cate = any(cfg[0] == "high_pix_2021_exposure" for cfg in di_configs)
+    cate_treat_col = "high_pix_2021_exposure" if use_2021_for_cate else "high_pix_exposure"
+    cate_treat_year = 2021 if use_2021_for_cate else 2023
+    cate_strata = ("population_tier", "region", "idhm_tier")
 
     for treat_col, treat_year, outcome_cols in di_configs:
         for outcome_col in outcome_cols:
@@ -118,17 +133,17 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
                     }
                 )
 
-            if treat_col != "high_pix_exposure":
+            if treat_col != cate_treat_col:
                 continue
-            for stratum_col in ("population_tier", "region"):
+            for stratum_col in cate_strata:
                 cates = estimate_stratified_cate(
                     panel_df,
                     outcome_col=outcome_col,
-                    treatment_col="high_pix_exposure",
+                    treatment_col=cate_treat_col,
                     stratum_col=stratum_col,
                     unit_col="ibge_code",
                     time_col="year",
-                    treatment_year=2023,
+                    treatment_year=cate_treat_year,
                 )
                 for item in cates:
                     if outcome_col == "ideb_anos_iniciais" and stratum_col == "population_tier":
@@ -279,6 +294,10 @@ def run_wave4_causal_pipeline(settings: Settings) -> dict[str, int]:
             "ideb_anos_iniciais_2023",
             "ideb_anos_finais_2023",
             "infant_mortality_2022",
+            "infant_mortality_2023",
+            "log_gdp_per_capita_2023",
+            "formal_jobs_per_1k_2023",
+            "avg_monthly_wage_sm_2023",
             "log_pix_post_per_capita",
         )
         for out_col in rdd_outcomes:

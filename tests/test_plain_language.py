@@ -12,6 +12,7 @@ from radar_emendas.analytics import (
     HeroFundingSplit,
     PixGrowthSummary,
     PixYearPoint,
+    SupplierCoverageSummary,
     SupplierRiskListItem,
 )
 from radar_emendas.dashboard.plain_language import (
@@ -27,6 +28,7 @@ from radar_emendas.dashboard.plain_language import (
     peer_ratio_from_log1p,
     summarize_causal_outcome,
     translate_campaign_role,
+    translate_idhm_tier,
     translate_population_tier,
     translate_quality_layer,
     translate_theme,
@@ -157,6 +159,17 @@ def test_tabs_2_3_4_plain_language_helpers() -> None:
     assert "1 maiores empresas" in sup_head
     assert "42 parlamentares" in sup_sub
 
+    sup_cov = SupplierCoverageSummary(
+        enriched_cnpjs_count=1900,
+        enriched_brl=22_400_000_000.0,
+        total_private_cnpjs=33775,
+        total_private_brl=27_887_000_000.0,
+        coverage_pct=80.3,
+    )
+    cov_head, _ = build_suppliers_headline([sup], coverage=sup_cov)
+    assert "80,3%" in cov_head
+    assert translate_idhm_tier("very_high").startswith("IDHM Muito Alto")
+
     es_row = EventStudySeriesRow(
         outcome_col="ideb_anos_iniciais",
         treatment_col="high_pix_2021_exposure",
@@ -180,3 +193,15 @@ def test_tabs_2_3_4_plain_language_helpers() -> None:
     c_head, c_sub = build_causal_headline([es_row])
     assert "não melhoraram mais no IDEB" in c_head
     assert "5.513" in c_sub
+
+    es_gdp = es_row.model_copy(update={"outcome_col": "log_gdp_per_capita"})
+    gdp_summary = summarize_causal_outcome([es_gdp], "log_gdp_per_capita")
+    assert gdp_summary["label"] == "PIB per capita (log)"
+    multi_rows = [
+        es_row,
+        es_gdp,
+        es_row.model_copy(update={"outcome_col": "ideb_anos_finais"}),
+        es_row.model_copy(update={"outcome_col": "infant_mortality_rate"}),
+    ]
+    c_multi, _ = build_causal_headline(multi_rows)
+    assert "PIB ou emprego formal" in c_multi

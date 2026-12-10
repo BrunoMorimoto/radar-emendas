@@ -1,10 +1,13 @@
 [theme]
 base = "dark"
-backgroundColor = "#0F0E0D"
-secondaryBackgroundColor = "#151412"
-primaryColor = "#3DD68C"
+primaryColor = "#E05A47"
+backgroundColor = "#0F0F0E"
+secondaryBackgroundColor = "#181715"
 textColor = "#FAFAF9"
 font = "sans serif"
 
-[browser]
-gatherUsageStats = false
+[server]
+headless = true
+
+[client]
+toolbarMode = "minimal"

@@ -8,8 +8,13 @@ from typing import Any, Literal
 import polars as pl
 from pydantic import BaseModel, Field
 
-from radar_emendas.analytics.metrics import _build_where_clause, _has_table
+from radar_emendas.analytics.metrics import (
+    _build_where_clause,
+    _has_table,
+    build_audit_plan_from_duckdb,
+)
 from radar_emendas.config import Settings
+from radar_emendas.prescriptive.optimizer import AuditOptimizationConstraints, AuditPlan
 from radar_emendas.prescriptive.simulator import (
     ReallocationCandidate,
     ReallocationConstraints,
@@ -18,7 +23,12 @@ from radar_emendas.prescriptive.simulator import (
 )
 from radar_emendas.processing.database import DuckDBManager
 from radar_emendas.processing.normalization import normalize_cnpj
-from radar_emendas.processing.quality import DataQualityReport, run_data_quality_checks
+from radar_emendas.processing.quality import (
+    CheckStatus,
+    DataQualityReport,
+    QualityCheckResult,
+    run_data_quality_checks,
+)
 
 METHODOLOGICAL_DISCLAIMER = (
     "Sinais de atipicidade estatistica, centralidade em grafos ou dispersao de precos "
@@ -69,12 +79,15 @@ class MunicipalityAuthorTransfer(BaseModel):
 
 
 class MunicipalityOutcomePoint(BaseModel):
-    """Official municipal education/health outcome snapshot for a given year."""
+    """Official municipal education, health, GDP, and labor outcome snapshot for a given year."""
 
     year: int
     ideb_anos_iniciais: float | None = None
     ideb_anos_finais: float | None = None
     infant_mortality_rate: float | None = None
+    gdp_per_capita_brl: float | None = None
+    formal_jobs_per_1k_pop: float | None = None
+    avg_monthly_wage_sm: float | None = None
 
 
 class MunicipalityReallocationSummary(BaseModel):
@@ -96,6 +109,8 @@ class MunicipalityDossier(BaseModel):
     region: str
     population_reference: int | None = None
     population_tier: str | None = None
+    idhm_2010: float | None = None
+    idhm_tier: str | None = None
     cohorts: list[MunicipalityCohortRecord] = Field(default_factory=list)
     outcomes: list[MunicipalityOutcomePoint] = Field(default_factory=list)
     workplan_samples: list[MunicipalityWorkplanSample] = Field(default_factory=list)
@@ -141,6 +156,16 @@ class SupplierRiskListItem(BaseModel):
     direct_campaign_matches: int = 0
     qsa_campaign_matches: int = 0
     max_cnae_similarity: float
+
+
+class SupplierCoverageSummary(BaseModel):
+    """Coverage ratio of RFB-enriched private CNPJs relative to all private beneficiaries."""
+
+    enriched_cnpjs_count: int = 0
+    enriched_brl: float = 0.0
+    total_private_cnpjs: int = 0
+    total_private_brl: float = 0.0
+    coverage_pct: float = 0.0
 
 
 class SupplierDossier(BaseModel):
@@ -324,11 +349,53 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                 )
             )
 
+        idhm_val: float | None = None
+        idhm_tier_val: str | None = None
+        if _has_table(settings, "marts", "dim_municipality_idhm"):
+            idhm_rows = conn.execute(
+                """
+                SELECT idhm_2010, idhm_tier
+                FROM marts.dim_municipality_idhm
+                WHERE ibge_code = ?
+                """,
+                [code],
+            ).fetchall()
+            if idhm_rows:
+                idhm_val = float(idhm_rows[0][0]) if idhm_rows[0][0] is not None else None
+                idhm_tier_val = str(idhm_rows[0][1]) if idhm_rows[0][1] is not None else None
+
         outcomes: list[MunicipalityOutcomePoint] = []
         if _has_table(settings, "marts", "fct_municipal_outcomes"):
+            cols = {
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'marts' AND table_name = 'fct_municipal_outcomes'
+                    """
+                ).fetchall()
+            }
+            gdp_expr = (
+                "gdp_per_capita_brl"
+                if "gdp_per_capita_brl" in cols
+                else "CAST(NULL AS DOUBLE) AS gdp_per_capita_brl"
+            )
+            jobs_expr = (
+                "formal_jobs_per_1k_pop"
+                if "formal_jobs_per_1k_pop" in cols
+                else "CAST(NULL AS DOUBLE) AS formal_jobs_per_1k_pop"
+            )
+            wage_expr = (
+                "avg_monthly_wage_sm"
+                if "avg_monthly_wage_sm" in cols
+                else "CAST(NULL AS DOUBLE) AS avg_monthly_wage_sm"
+            )
             out_rows = conn.execute(
-                """
-                SELECT year, ideb_anos_iniciais, ideb_anos_finais, infant_mortality_rate
+                f"""
+                SELECT
+                    year, ideb_anos_iniciais, ideb_anos_finais, infant_mortality_rate,
+                    {gdp_expr}, {jobs_expr}, {wage_expr}
                 FROM marts.fct_municipal_outcomes
                 WHERE ibge_code = ?
                 ORDER BY year ASC
@@ -342,6 +409,9 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                         ideb_anos_iniciais=float(r[1]) if r[1] is not None else None,
                         ideb_anos_finais=float(r[2]) if r[2] is not None else None,
                         infant_mortality_rate=float(r[3]) if r[3] is not None else None,
+                        gdp_per_capita_brl=float(r[4]) if r[4] is not None else None,
+                        formal_jobs_per_1k_pop=float(r[5]) if r[5] is not None else None,
+                        avg_monthly_wage_sm=float(r[6]) if r[6] is not None else None,
                     )
                 )
 
@@ -437,11 +507,102 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
         region=str(m[3]),
         population_reference=int(m[4]) if m[4] is not None else None,
         population_tier=str(m[5]) if m[5] is not None else None,
+        idhm_2010=idhm_val,
+        idhm_tier=idhm_tier_val,
         cohorts=cohorts,
         outcomes=outcomes,
         workplan_samples=workplan_samples,
         top_authors=top_authors,
         reallocation=reallocation,
+    )
+
+
+def get_supplier_coverage_summary(settings: Settings) -> SupplierCoverageSummary:
+    """Compute how much of total private-entity amendment BRL is covered by enriched CNPJs."""
+    has_net = _has_table(settings, "features", "supplier_network_risk")
+    if not has_net:
+        return SupplierCoverageSummary()
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        net_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT cnpj), COALESCE(SUM(total_received_brl), 0.0)
+            FROM features.supplier_network_risk
+            """
+        ).fetchone()
+        enr_cnt = int(net_row[0] or 0) if net_row else 0
+        enr_brl = float(net_row[1] or 0.0) if net_row else 0.0
+
+        has_fav = _has_table(settings, "marts", "fct_amendments_favorecidos")
+        if has_fav:
+            priv_row = conn.execute(
+                """
+                WITH priv AS (
+                    SELECT favorecido_cnpj AS cnpj, SUM(amount_received_brl) AS total_brl
+                    FROM marts.fct_amendments_favorecidos
+                    WHERE favorecido_cnpj IS NOT NULL
+                        AND legal_nature IS NOT NULL
+                        AND legal_nature NOT LIKE '%Público%'
+                        AND legal_nature NOT LIKE '%Autarquia%'
+                        AND legal_nature NOT IN (
+                            'Município',
+                            'Estado ou Distrito Federal',
+                            'Sociedade de Economia Mista',
+                            'Empresa Pública'
+                        )
+                    GROUP BY favorecido_cnpj
+                )
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(p.total_brl), 0.0),
+                    COUNT(s.cnpj),
+                    COALESCE(SUM(CASE WHEN s.cnpj IS NOT NULL THEN p.total_brl ELSE 0.0 END), 0.0)
+                FROM priv AS p
+                LEFT JOIN features.supplier_network_risk AS s ON p.cnpj = s.cnpj
+                """
+            ).fetchone()
+            if priv_row and float(priv_row[1] or 0.0) > 0.0:
+                tot_cnpjs = int(priv_row[0] or 0)
+                tot_brl = float(priv_row[1] or 0.0)
+                matched_cnt = int(priv_row[2] or enr_cnt)
+                matched_brl = float(priv_row[3] or enr_brl)
+                return SupplierCoverageSummary(
+                    enriched_cnpjs_count=matched_cnt or enr_cnt,
+                    enriched_brl=matched_brl or enr_brl,
+                    total_private_cnpjs=tot_cnpjs,
+                    total_private_brl=tot_brl,
+                    coverage_pct=round(100.0 * (matched_brl or enr_brl) / tot_brl, 1),
+                )
+
+        if _has_table(settings, "marts", "dim_published_metadata"):
+            meta_row = conn.execute(
+                """
+                SELECT
+                    enriched_cnpjs_count,
+                    enriched_brl,
+                    total_private_cnpjs,
+                    total_private_brl,
+                    coverage_pct
+                FROM marts.dim_published_metadata
+                LIMIT 1
+                """
+            ).fetchone()
+            if meta_row and float(meta_row[3] or 0.0) > 0.0:
+                return SupplierCoverageSummary(
+                    enriched_cnpjs_count=int(meta_row[0] or enr_cnt),
+                    enriched_brl=float(meta_row[1] or enr_brl),
+                    total_private_cnpjs=int(meta_row[2] or enr_cnt),
+                    total_private_brl=float(meta_row[3] or enr_brl),
+                    coverage_pct=float(meta_row[4] or 0.0),
+                )
+
+    return SupplierCoverageSummary(
+        enriched_cnpjs_count=enr_cnt,
+        enriched_brl=enr_brl,
+        total_private_cnpjs=enr_cnt,
+        total_private_brl=enr_brl,
+        coverage_pct=100.0 if enr_cnt > 0 else 0.0,
     )
 
 
@@ -773,7 +934,53 @@ def run_counterfactual_simulation_from_duckdb(
 
 
 def get_latest_quality_report(settings: Settings) -> DataQualityReport:
-    """Run read-only quality validation without mutating persisted report rows."""
+    """Run read-only validation locally, or read persisted checks in published cloud snapshots."""
+    use_snapshot_dq = (
+        settings.is_published_snapshot
+        or (
+            settings.duckdb_path.exists()
+            and not _has_table(settings, "raw", "ingestion_audit")
+            and _has_table(settings, "marts", "data_quality_checks")
+        )
+    )
+    if use_snapshot_dq and _has_table(settings, "marts", "data_quality_checks"):
+        manager = DuckDBManager(settings.duckdb_path)
+        rows = manager.query_fetchall(
+            """
+            SELECT run_at, check_id, layer, name, status, metric_value, threshold, details
+            FROM marts.data_quality_checks
+            ORDER BY rowid ASC
+            """
+        )
+        if rows:
+            checks = [
+                QualityCheckResult(
+                    check_id=str(r[1]),
+                    layer=str(r[2]),
+                    name=str(r[3]),
+                    status=CheckStatus(str(r[4])),
+                    metric_value=float(r[5]) if r[5] is not None else None,
+                    threshold=str(r[6]) if r[6] is not None else None,
+                    details=str(r[7]),
+                )
+                for r in rows
+            ]
+            passed = sum(1 for c in checks if c.status == CheckStatus.PASS)
+            warned = sum(1 for c in checks if c.status == CheckStatus.WARN)
+            failed = sum(1 for c in checks if c.status == CheckStatus.FAIL)
+            overall = (
+                CheckStatus.FAIL
+                if failed > 0
+                else (CheckStatus.WARN if warned > 0 else CheckStatus.PASS)
+            )
+            return DataQualityReport(
+                generated_at=rows[0][0],
+                overall_status=overall,
+                passed_count=passed,
+                warned_count=warned,
+                failed_count=failed,
+                checks=checks,
+            )
     return run_data_quality_checks(settings, persist=False)
 
 
@@ -1594,3 +1801,615 @@ def search_entities(
             )
 
     return results[:limit]
+
+
+class MedallionStageStat(BaseModel):
+    """Single stage summary along the Medallion data engineering pipeline."""
+
+    stage_key: str
+    title: str
+    subtitle: str
+    tables_count: int = 0
+    total_rows: int = 0
+    highlight: str = ""
+
+
+class PipelineFlowLink(BaseModel):
+    """Weighted directed edge for the architecture Sankey diagram."""
+
+    source: str
+    target: str
+    value: float
+
+
+class PeerDistributionSample(BaseModel):
+    """Real cohort distribution used to visually explain MAD stratification & outliers."""
+
+    tier_slug: str = "small_10k_to_50k"
+    fiscal_year: int = 2025
+    values_per_capita: list[float] = Field(default_factory=list)
+    median_per_capita: float = 0.0
+    outlier_threshold_per_capita: float | None = None
+    outlier_count: int = 0
+    total_count: int = 0
+
+
+class ArchitectureOverview(BaseModel):
+    """Live Medallion architecture & model telemetry for the 'Como o projeto funciona' showcase."""
+
+    stages: list[MedallionStageStat] = Field(default_factory=list)
+    flow_links: list[PipelineFlowLink] = Field(default_factory=list)
+    peer_sample: PeerDistributionSample = Field(default_factory=PeerDistributionSample)
+    nlp_clarity_counts: dict[str, int] = Field(default_factory=dict)
+    network_stats: dict[str, Any] = Field(default_factory=dict)
+    causal_stats: dict[str, Any] = Field(default_factory=dict)
+    prescriptive_stats: dict[str, Any] = Field(default_factory=dict)
+    total_sources_count: int = 8
+    total_raw_files: int = 0
+    total_duckdb_tables: int = 0
+
+
+def get_architecture_overview(settings: Settings) -> ArchitectureOverview:
+    """Gather live row/table counts and real model diagnostics across all Medallion layers."""
+    raw_files = (
+        sum(
+            1
+            for p in settings.raw_dir.rglob("*")
+            if p.is_file() and not p.name.endswith(".sha256")
+        )
+        if settings.raw_dir.exists()
+        else 0
+    )
+    staging_files = (
+        sum(1 for p in settings.staging_dir.rglob("*.parquet"))
+        if settings.staging_dir.exists()
+        else 0
+    )
+
+    if not settings.duckdb_path.exists():
+        return ArchitectureOverview(total_raw_files=raw_files)
+
+    schema_tables: dict[str, int] = {"raw": 0, "staging": 0, "marts": 0, "features": 0}
+    schema_rows: dict[str, int] = {"raw": 0, "staging": 0, "marts": 0, "features": 0}
+    peer_sample = PeerDistributionSample()
+    nlp_clarity_counts: dict[str, int] = {}
+    network_stats: dict[str, Any] = {}
+    causal_stats: dict[str, Any] = {}
+    prescriptive_stats: dict[str, Any] = {}
+
+    sup_cov = get_supplier_coverage_summary(settings)
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        tables = conn.execute(
+            """
+            SELECT table_schema, table_name
+            FROM information_schema.tables
+            WHERE table_schema IN ('raw', 'staging', 'marts', 'features')
+            """
+        ).fetchall()
+        for sch, tbl in tables:
+            sch_str = str(sch)
+            schema_tables[sch_str] = schema_tables.get(sch_str, 0) + 1
+            cnt_row = conn.execute(f'SELECT COUNT(*) FROM "{sch_str}"."{tbl}"').fetchone()
+            row_cnt = int(cnt_row[0] or 0) if cnt_row else 0
+            schema_rows[sch_str] = schema_rows.get(sch_str, 0) + row_cnt
+
+        total_tables_override: int | None = None
+        if (
+            schema_tables.get("staging", 0) == 0
+            and conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='marts' AND table_name='dim_published_metadata'"
+            ).fetchone()
+            is not None
+        ):
+            meta = conn.execute(
+                """
+                SELECT
+                    raw_files_count,
+                    staging_tables_count,
+                    staging_rows_count,
+                    marts_tables_count,
+                    marts_rows_count,
+                    features_tables_count,
+                    features_rows_count,
+                    total_duckdb_tables
+                FROM marts.dim_published_metadata
+                LIMIT 1
+                """
+            ).fetchone()
+            if meta:
+                raw_files = max(raw_files, int(meta[0] or 0))
+                schema_tables["staging"] = int(meta[1] or 0)
+                schema_rows["staging"] = int(meta[2] or 0)
+                schema_tables["marts"] = max(schema_tables.get("marts", 0), int(meta[3] or 0))
+                schema_rows["marts"] = max(schema_rows.get("marts", 0), int(meta[4] or 0))
+                schema_tables["features"] = max(schema_tables.get("features", 0), int(meta[5] or 0))
+                schema_rows["features"] = max(schema_rows.get("features", 0), int(meta[6] or 0))
+                total_tables_override = int(meta[7] or 0)
+
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='municipality_year_scored'"
+            ).fetchone()
+            is not None
+        ):
+            yr_row = conn.execute(
+                """
+                SELECT fiscal_year, COUNT(*)
+                FROM features.municipality_year_scored
+                WHERE source_system = 'transferegov_pix'
+                    AND population_tier = 'small_10k_to_50k'
+                GROUP BY fiscal_year
+                ORDER BY
+                    CASE
+                        WHEN SUM(CASE WHEN is_statistical_outlier THEN 1 ELSE 0 END) > 0
+                        THEN 1 ELSE 0
+                    END DESC,
+                    CASE WHEN COUNT(*) >= 50 THEN 1 ELSE 0 END DESC,
+                    fiscal_year DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if not yr_row:
+                yr_row = conn.execute(
+                    """
+                    SELECT fiscal_year, COUNT(*)
+                    FROM features.municipality_year_scored
+                    WHERE source_system = 'transferegov_pix'
+                    GROUP BY fiscal_year
+                    ORDER BY fiscal_year DESC
+                    LIMIT 1
+                    """
+                ).fetchone()
+            if yr_row:
+                pick_yr = int(yr_row[0])
+                tier_filter = (
+                    "small_10k_to_50k"
+                    if int(yr_row[1] or 0) >= 50
+                    else None
+                )
+                if tier_filter:
+                    dist_rows = conn.execute(
+                        """
+                        SELECT
+                            amount_per_capita, stratum_median, stratum_mad, is_statistical_outlier
+                        FROM features.municipality_year_scored
+                        WHERE source_system = 'transferegov_pix'
+                            AND fiscal_year = ?
+                            AND population_tier = ?
+                            AND amount_per_capita IS NOT NULL
+                        """,
+                        [pick_yr, tier_filter],
+                    ).fetchall()
+                else:
+                    dist_rows = conn.execute(
+                        """
+                        SELECT
+                            amount_per_capita, stratum_median, stratum_mad, is_statistical_outlier
+                        FROM features.municipality_year_scored
+                        WHERE source_system = 'transferegov_pix'
+                            AND fiscal_year = ?
+                            AND amount_per_capita IS NOT NULL
+                        """,
+                        [pick_yr],
+                    ).fetchall()
+
+                if dist_rows:
+                    raw_vals = sorted(float(r[0]) for r in dist_rows if r[0] is not None)
+                    p99_idx = min(len(raw_vals) - 1, max(0, int(0.99 * len(raw_vals))))
+                    cap_val = max(raw_vals[p99_idx], 1.0)
+                    vals_capped = [round(min(v, cap_val), 2) for v in raw_vals]
+                    med_log1p = float(dist_rows[0][1]) if dist_rows[0][1] is not None else 0.0
+                    mad_log1p = float(dist_rows[0][2]) if dist_rows[0][2] is not None else 0.0
+                    med_brl = round(max(math.expm1(med_log1p), 0.0), 2)
+                    thresh_brl: float | None = None
+                    if mad_log1p > 0.0:
+                        thresh_log1p = med_log1p + (3.5 * mad_log1p / 0.67448975)
+                        thresh_brl = round(max(math.expm1(thresh_log1p), 0.0), 2)
+                    out_cnt = sum(1 for r in dist_rows if bool(r[3]))
+                    peer_sample = PeerDistributionSample(
+                        tier_slug=tier_filter or "all",
+                        fiscal_year=pick_yr,
+                        values_per_capita=vals_capped,
+                        median_per_capita=med_brl,
+                        outlier_threshold_per_capita=thresh_brl,
+                        outlier_count=out_cnt,
+                        total_count=len(dist_rows),
+                    )
+
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='workplan_nlp_scored'"
+            ).fetchone()
+            is not None
+        ):
+            wp_row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN vagueness_index < 25.0 THEN 1 ELSE 0 END) AS detalhada,
+                    SUM(
+                        CASE
+                            WHEN vagueness_index >= 25.0 AND vagueness_index < 50.0 THEN 1 ELSE 0
+                        END
+                    ) AS razoavel,
+                    SUM(
+                        CASE
+                            WHEN vagueness_index >= 50.0 AND vagueness_index < 75.0 THEN 1 ELSE 0
+                        END
+                    ) AS pouco_detalhada,
+                    SUM(CASE WHEN vagueness_index >= 75.0 THEN 1 ELSE 0 END) AS muito_generica
+                FROM features.workplan_nlp_scored
+                WHERE NOT COALESCE(is_placeholder_text, FALSE)
+                    AND vagueness_index IS NOT NULL
+                """
+            ).fetchone()
+            if wp_row:
+                nlp_clarity_counts = {
+                    "Descrição detalhada (0–24)": int(wp_row[0] or 0),
+                    "Descrição razoável (25–49)": int(wp_row[1] or 0),
+                    "Pouco detalhada (50–74)": int(wp_row[2] or 0),
+                    "Muito genérica (75–100)": int(wp_row[3] or 0),
+                }
+
+        edges_cnt = 0
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='network_edges'"
+            ).fetchone()
+            is not None
+        ):
+            er = conn.execute("SELECT COUNT(*) FROM features.network_edges").fetchone()
+            edges_cnt = int(er[0] or 0) if er else 0
+
+        comms_cnt = 0
+        camp_links = 0
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='supplier_network_risk'"
+            ).fetchone()
+            is not None
+        ):
+            nr = conn.execute(
+                """
+                SELECT
+                    COUNT(DISTINCT community_id),
+                    SUM(
+                        CASE
+                            WHEN (direct_campaign_matches + qsa_campaign_matches) > 0 THEN 1 ELSE 0
+                        END
+                    )
+                FROM features.supplier_network_risk
+                """
+            ).fetchone()
+            if nr:
+                comms_cnt = int(nr[0] or 0)
+                camp_links = int(nr[1] or 0)
+
+        network_stats = {
+            "enriched_cnpjs": sup_cov.enriched_cnpjs_count,
+            "coverage_pct": sup_cov.coverage_pct,
+            "enriched_brl": sup_cov.enriched_brl,
+            "total_private_brl": sup_cov.total_private_brl,
+            "edges_count": edges_cnt,
+            "communities_count": comms_cnt,
+            "suppliers_with_campaign_links": camp_links,
+        }
+
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='causal_event_study'"
+            ).fetchone()
+            is not None
+        ):
+            cr = conn.execute(
+                """
+                SELECT
+                    COUNT(DISTINCT outcome_col),
+                    MAX(n_units),
+                    COUNT(*)
+                FROM features.causal_event_study
+                """
+            ).fetchone()
+            rdd_cnt_row = (
+                conn.execute("SELECT COUNT(*) FROM features.causal_rdd_results").fetchone()
+                if conn.execute(
+                    "SELECT 1 FROM information_schema.tables "
+                    "WHERE table_schema='features' AND table_name='causal_rdd_results'"
+                ).fetchone()
+                is not None
+                else (0,)
+            )
+            causal_stats = {
+                "outcomes_count": int(cr[0] or 0) if cr else 0,
+                "max_units": int(cr[1] or 0) if cr else 0,
+                "event_study_points": int(cr[2] or 0) if cr else 0,
+                "rdd_models_count": int(rdd_cnt_row[0] or 0) if rdd_cnt_row else 0,
+            }
+
+        if (
+            conn.execute(
+                "SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema='features' AND table_name='counterfactual_reallocation'"
+            ).fetchone()
+            is not None
+        ):
+            pr = conn.execute(
+                """
+                SELECT COUNT(*), COALESCE(SUM(baseline_brl), 0.0)
+                FROM features.counterfactual_reallocation
+                """
+            ).fetchone()
+            prescriptive_stats = {
+                "simulated_municipalities": int(pr[0] or 0) if pr else 0,
+                "baseline_budget_brl": float(pr[1] or 0.0) if pr else 0.0,
+            }
+
+    stages = [
+        MedallionStageStat(
+            stage_key="sources",
+            title="Fontes Oficiais",
+            subtitle="APIs e downloads abertos do governo",
+            tables_count=8,
+            total_rows=raw_files,
+            highlight="8 órgãos públicos",
+        ),
+        MedallionStageStat(
+            stage_key="raw",
+            title="1. Raw (Imutável)",
+            subtitle="Arquivos originais com hash SHA-256",
+            tables_count=schema_tables.get("raw", 0),
+            total_rows=raw_files,
+            highlight=f"{raw_files} arquivos auditados",
+        ),
+        MedallionStageStat(
+            stage_key="staging",
+            title="2. Staging (Parquet)",
+            subtitle="IBGE 7 dígitos, CNPJ 14 dígitos, datas ISO",
+            tables_count=max(schema_tables.get("staging", 0), staging_files),
+            total_rows=schema_rows.get("staging", 0),
+            highlight=f"{schema_rows.get('staging', 0):,} linhas".replace(",", "."),
+        ),
+        MedallionStageStat(
+            stage_key="marts",
+            title="3. Marts (DuckDB)",
+            subtitle="Fatos financeiros e dimensões integradas",
+            tables_count=schema_tables.get("marts", 0),
+            total_rows=schema_rows.get("marts", 0),
+            highlight=f"{schema_rows.get('marts', 0):,} registros".replace(",", "."),
+        ),
+        MedallionStageStat(
+            stage_key="features",
+            title="4. Features & Modelos",
+            subtitle="Scores ML, NLP, Grafos, Causal e LP/MILP",
+            tables_count=schema_tables.get("features", 0),
+            total_rows=schema_rows.get("features", 0),
+            highlight=f"{schema_tables.get('features', 0)} tabelas analíticas",
+        ),
+    ]
+
+    raw_flow = [
+        ("Transferegov (Pix)", "Motor 1 · Anomalia & Eleitoral", 25.0),
+        ("CGU Portal Transparência", "Motor 1 · Anomalia & Eleitoral", 18.0),
+        ("IBGE (População & PIB)", "Motor 1 · Anomalia & Eleitoral", 12.0),
+        ("TSE (Votos & Campanhas)", "Motor 1 · Anomalia & Eleitoral", 12.0),
+        ("Transferegov (Pix)", "Motor 2 · NLP & Contratos", 16.0),
+        ("CGU Portal Transparência", "Motor 2 · NLP & Contratos", 10.0),
+        ("PNCP (Licitações)", "Motor 2 · NLP & Contratos", 12.0),
+        ("Receita Federal (QSA/CNAE)", "Motor 3 · Grafo Societário", 22.0),
+        ("CGU Portal Transparência", "Motor 3 · Grafo Societário", 14.0),
+        ("TSE (Votos & Campanhas)", "Motor 3 · Grafo Societário", 14.0),
+        ("INEP & DATASUS & IBGE", "Motor 4 · Causal & Prescritivo", 22.0),
+        ("TSE (Votos & Campanhas)", "Motor 4 · Causal & Prescritivo", 10.0),
+        ("Motor 1 · Anomalia & Eleitoral", "Aba 1 · Para onde vai o dinheiro?", 52.0),
+        ("Motor 1 · Anomalia & Eleitoral", "Aba 4 · Onde auditar e realocar?", 15.0),
+        ("Motor 2 · NLP & Contratos", "Aba 1 · Para onde vai o dinheiro?", 20.0),
+        ("Motor 2 · NLP & Contratos", "Aba 2 · Quem recebe os contratos?", 18.0),
+        ("Motor 3 · Grafo Societário", "Aba 2 · Quem recebe os contratos?", 50.0),
+        ("Motor 4 · Causal & Prescritivo", "Aba 3 · O dinheiro melhora a cidade?", 18.0),
+        ("Motor 4 · Causal & Prescritivo", "Aba 4 · Onde auditar e realocar?", 10.0),
+        ("Motor 4 · Causal & Prescritivo", "Aba 5 · Bastidores & Auditoria", 4.0),
+    ]
+    flow_links = [PipelineFlowLink(source=s, target=t, value=v) for s, t, v in raw_flow]
+
+    return ArchitectureOverview(
+        stages=stages,
+        flow_links=flow_links,
+        peer_sample=peer_sample,
+        nlp_clarity_counts=nlp_clarity_counts,
+        network_stats=network_stats,
+        causal_stats=causal_stats,
+        prescriptive_stats=prescriptive_stats,
+        total_sources_count=8,
+        total_raw_files=raw_files,
+        total_duckdb_tables=total_tables_override or sum(schema_tables.values()),
+    )
+
+
+class AuditPresetScenario(BaseModel):
+    """Curated MILP audit portfolio scenario computed directly from live DuckDB data."""
+
+    key: str
+    title: str
+    subtitle: str
+    recommended: bool = False
+    constraints_summary: str
+    plan: AuditPlan
+
+
+class ReallocationPresetScenario(BaseModel):
+    """Curated budget-conserving LP reallocation scenario computed from live DuckDB data."""
+
+    key: str
+    title: str
+    subtitle: str
+    recommended: bool = False
+    constraints_summary: str
+    result: ReallocationSimulationResult
+
+
+def get_curated_audit_scenarios(
+    settings: Settings,
+    *,
+    fiscal_year: int | None = None,
+) -> list[AuditPresetScenario]:
+    """Build 3 ready-to-inspect MILP audit portfolios answering 'Where should we audit first?'."""
+    specs = [
+        (
+            "enxuta",
+            "Força-tarefa enxuta",
+            "Máxima concentração de risco com uma equipe reduzida em 120 h.",
+            False,
+            "Até 10 cidades · 120 h · sem piso regional",
+            AuditOptimizationConstraints(max_items=10, max_effort_hours=120.0),
+            25.0,
+        ),
+        (
+            "nacional",
+            "Auditoria nacional equilibrada",
+            "Cobertura obrigatória das 5 macrorregiões mantendo foco em alto risco.",
+            True,
+            "Até 15 cidades · 200 h · mín. 2 por região",
+            AuditOptimizationConstraints(
+                max_items=15,
+                max_effort_hours=200.0,
+                min_per_region={
+                    "Norte": 2,
+                    "Nordeste": 2,
+                    "Centro-Oeste": 2,
+                    "Sudeste": 2,
+                    "Sul": 2,
+                },
+            ),
+            25.0,
+        ),
+        (
+            "ampliada",
+            "Operação ampliada",
+            "Varredura nacional de maior alcance para múltiplos times de controle.",
+            False,
+            "Até 30 cidades · 400 h · mín. 3 por região",
+            AuditOptimizationConstraints(
+                max_items=30,
+                max_effort_hours=400.0,
+                min_per_region={
+                    "Norte": 3,
+                    "Nordeste": 3,
+                    "Centro-Oeste": 3,
+                    "Sudeste": 3,
+                    "Sul": 3,
+                },
+            ),
+            20.0,
+        ),
+    ]
+
+    scenarios: list[AuditPresetScenario] = []
+    for key, title, subtitle, recommended, summary, constraints, min_atyp in specs:
+        try:
+            plan = build_audit_plan_from_duckdb(
+                settings,
+                constraints=constraints,
+                fiscal_year=fiscal_year,
+                min_atypicality=min_atyp,
+            )
+        except ValueError:
+            fallback_cons = AuditOptimizationConstraints(
+                max_items=constraints.max_items,
+                max_effort_hours=constraints.max_effort_hours,
+            )
+            plan = build_audit_plan_from_duckdb(
+                settings,
+                constraints=fallback_cons,
+                fiscal_year=fiscal_year,
+                min_atypicality=0.0,
+            )
+        scenarios.append(
+            AuditPresetScenario(
+                key=key,
+                title=title,
+                subtitle=subtitle,
+                recommended=recommended,
+                constraints_summary=summary,
+                plan=plan,
+            )
+        )
+    return scenarios
+
+
+def get_curated_reallocation_scenarios(
+    settings: Settings,
+    *,
+    limit: int = 24,
+) -> list[ReallocationPresetScenario]:
+    """Build 3 budget-conserving LP reallocation proposals across Brazil."""
+    specs = [
+        (
+            "conservador",
+            "Ajuste conservador (±10%)",
+            "Pequena realocação preservando 90% da base original de cada cidade.",
+            False,
+            "Teto R$ 3.000/hab · trava de desvio 75",
+            ReallocationConstraints(
+                reallocation_fraction=0.10,
+                max_per_capita_brl=3000.0,
+                max_atypicality_recipient=75.0,
+            ),
+        ),
+        (
+            "equilibrio",
+            "Equilíbrio social (±20%)",
+            "Redireciona de cidades atípicas para baixo IDEB e planos detalhados.",
+            True,
+            "Teto R$ 2.500/hab · trava de desvio 65",
+            ReallocationConstraints(
+                reallocation_fraction=0.20,
+                max_per_capita_brl=2500.0,
+                max_atypicality_recipient=65.0,
+            ),
+        ),
+        (
+            "carencia",
+            "Foco máximo em carência (±35%)",
+            "Concentra até 35% do orçamento nos municípios com maior déficit educacional.",
+            False,
+            "Teto R$ 1.500/hab · trava de desvio 50",
+            ReallocationConstraints(
+                reallocation_fraction=0.35,
+                max_per_capita_brl=1500.0,
+                max_atypicality_recipient=50.0,
+            ),
+        ),
+    ]
+
+    scenarios: list[ReallocationPresetScenario] = []
+    half = max(1, limit // 2)
+    for key, title, subtitle, recommended, summary, constraints in specs:
+        full_res = run_counterfactual_simulation_from_duckdb(settings, constraints, limit=5000)
+        sorted_desc = sorted(full_res.allocations, key=lambda a: a.delta_brl, reverse=True)
+        gainers = [a for a in sorted_desc if a.delta_brl > 1.0][:half]
+        losers = list(
+            reversed(
+                [a for a in reversed(sorted_desc) if a.delta_brl < -1.0][
+                    : limit - len(gainers)
+                ]
+            )
+        )
+        trimmed = (gainers + losers) or sorted_desc[:limit]
+        scenarios.append(
+            ReallocationPresetScenario(
+                key=key,
+                title=title,
+                subtitle=subtitle,
+                recommended=recommended,
+                constraints_summary=summary,
+                result=full_res.model_copy(update={"allocations": trimmed}),
+            )
+        )
+    return scenarios

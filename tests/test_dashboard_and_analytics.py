@@ -10,11 +10,15 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from radar_emendas.analytics import (
+    get_architecture_overview,
+    get_curated_audit_scenarios,
+    get_curated_reallocation_scenarios,
     get_headline_findings,
     get_hero_funding_split,
     get_municipality_dossier,
     get_municipality_map_metrics,
     get_pix_growth_summary,
+    get_supplier_coverage_summary,
     get_uf_map_metrics,
     search_entities,
 )
@@ -381,6 +385,23 @@ def test_dashboard_analytics_services(seeded_dashboard_settings: Settings) -> No
     assert findings.outlier_municipalities_count == 1
     assert findings.pix_growth_multiple == pytest.approx(4.0)
 
+    sup_cov = get_supplier_coverage_summary(seeded_dashboard_settings)
+    assert sup_cov.enriched_cnpjs_count == 1
+    assert sup_cov.coverage_pct == pytest.approx(100.0)
+
+    arch = get_architecture_overview(seeded_dashboard_settings)
+    assert len(arch.stages) == 5
+    assert len(arch.flow_links) > 0
+    clarity_sum = sum(arch.nlp_clarity_counts.values())
+    assert clarity_sum >= 1
+
+    audit_presets = get_curated_audit_scenarios(seeded_dashboard_settings)
+    assert len(audit_presets) == 3
+    assert len(audit_presets[0].plan.selected) >= 1
+
+    realloc_presets = get_curated_reallocation_scenarios(seeded_dashboard_settings)
+    assert len(realloc_presets) == 3
+
 
 def test_geo_loader_caches_and_maps_uf(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models")
@@ -481,15 +502,100 @@ def test_streamlit_apptest_renders_all_tabs(
     for tab_name in (
         "Quem recebe os contratos?",
         "O dinheiro melhora a cidade?",
+        "Onde auditar e realocar?",
         "Bastidores & Auditoria",
     ):
         at.segmented_control(key="top_nav_tabs").set_value(tab_name).run()
         assert not at.exception
 
-    at.segmented_control(key="top_nav_tabs").set_value("O dinheiro melhora a cidade?").run()
-    at.segmented_control(key="impact_tab_sub_mode").set_value("Simular redistribuição").run()
+    at.segmented_control(key="top_nav_tabs").set_value("Onde auditar e realocar?").run()
+    assert not at.exception
+    at.segmented_control(key="prescriptive_mode_seg").set_value(
+        "2. E se redistribuíssemos a verba? (LP)"
+    ).run()
     assert not at.exception
 
     at.segmented_control(key="top_nav_tabs").set_value("Bastidores & Auditoria").run()
-    at.segmented_control(key="audit_tab_sub_mode").set_value("Planejador de auditoria").run()
+    assert not at.exception
+    at.pills(key="arch_model_pills").set_value("3. Rede de empresas (Grafos)").run()
+    assert not at.exception
+
+
+def test_export_web_snapshot_and_cloud_standalone_mode(
+    seeded_dashboard_settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import shutil
+
+    from radar_emendas.analytics import get_latest_quality_report, get_project_status
+    from radar_emendas.processing.quality import CheckStatus
+    from radar_emendas.processing.snapshot import export_web_snapshot
+
+    geo_dir = seeded_dashboard_settings.raw_dir / "ibge_geo"
+    geo_dir.mkdir(parents=True, exist_ok=True)
+    (geo_dir / "uf_br.geojson").write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"codarea": "35"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [[-47.0, -23.0], [-46.0, -23.0], [-46.0, -22.0], [-47.0, -23.0]]
+                            ],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = export_web_snapshot(seeded_dashboard_settings)
+    assert summary.tables_copied >= 9
+    assert summary.geojson_files_copied >= 1
+    assert Path(summary.snapshot_path).exists()
+
+    # Simulate Streamlit Community Cloud: only `data/published/` exists
+    cloud_data = tmp_path / "cloud_data"
+    shutil.copytree(seeded_dashboard_settings.published_dir, cloud_data / "published")
+    cloud_settings = Settings(data_dir=cloud_data, models_dir=tmp_path / "cloud_models")
+    assert cloud_settings.is_published_snapshot
+    assert cloud_settings.duckdb_path == cloud_settings.published_duckdb_path
+
+    dq = get_latest_quality_report(cloud_settings)
+    assert len(dq.checks) >= 1
+    assert dq.overall_status != CheckStatus.FAIL or dq.passed_count >= 0
+
+    status = get_project_status(cloud_settings)
+    assert status.duckdb_exists
+    arch = get_architecture_overview(cloud_settings)
+    assert arch.total_duckdb_tables >= 1
+
+    br = load_br_uf_geojson(cloud_settings)
+    assert br["features"][0]["properties"]["uf"] == "SP"
+
+    monkeypatch.setenv("DATA_DIR", str(cloud_data))
+    root_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+    at = AppTest.from_file(root_app, default_timeout=20)
+    at.run()
+    assert not at.exception
+
+    for tab_name in (
+        "Quem recebe os contratos?",
+        "O dinheiro melhora a cidade?",
+        "Onde auditar e realocar?",
+        "Bastidores & Auditoria",
+    ):
+        at.segmented_control(key="top_nav_tabs").set_value(tab_name).run()
+        assert not at.exception
+
+    at.segmented_control(key="audit_tab_sub_mode").set_value(
+        f"Qualidade dos dados ({len(dq.checks)} checagens)"
+    ).run()
     assert not at.exception

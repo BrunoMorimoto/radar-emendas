@@ -228,13 +228,108 @@ def test_wave4_connectors_and_end_to_end_pipeline(tmp_path: Path) -> None:
                 },
             ]
             return httpx.Response(200, json=payload)
+        if "/pesquisas/38/" in url:
+            payload = [
+                {
+                    "id": 47001,
+                    "res": [
+                        {
+                            "localidade": code[:6],
+                            "res": {
+                                "2018": f"{22000 + idx * 500:.2f}",
+                                "2019": f"{23000 + idx * 500:.2f}",
+                                "2020": f"{24000 + idx * 500:.2f}",
+                                "2021": f"{25000 + idx * 500:.2f}",
+                                "2022": f"{26000 + idx * 500:.2f}",
+                                "2023": f"{27000 + idx * 500 + (900 if idx >= 6 else 0):.2f}",
+                            },
+                        }
+                        for idx, (code, _, _, _, _) in enumerate(munis)
+                    ],
+                }
+            ]
+            return httpx.Response(200, json=payload)
+        if "/pesquisas/19/" in url:
+            if "29764" in url:
+                payload = [
+                    {
+                        "id": 29764,
+                        "res": [
+                            {
+                                "localidade": code[:6],
+                                "res": {
+                                    "2018": "1200",
+                                    "2019": "1250",
+                                    "2020": "1260",
+                                    "2021": "1300",
+                                },
+                            }
+                            for code, _, _, _, _ in munis
+                        ],
+                    },
+                    {
+                        "id": 29765,
+                        "res": [
+                            {
+                                "localidade": code[:6],
+                                "res": {"2018": "2.1", "2019": "2.2", "2020": "2.2", "2021": "2.3"},
+                            }
+                            for code, _, _, _, _ in munis
+                        ],
+                    },
+                ]
+            else:
+                payload = [
+                    {
+                        "id": 143536,
+                        "res": [
+                            {
+                                "localidade": code[:6],
+                                "res": {"2022": "1350", "2023": "1410", "2024": "1460"},
+                            }
+                            for code, _, _, _, _ in munis
+                        ],
+                    },
+                    {
+                        "id": 143558,
+                        "res": [
+                            {
+                                "localidade": code[:6],
+                                "res": {"2022": "2.4", "2023": "2.5", "2024": "2.6"},
+                            }
+                            for code, _, _, _, _ in munis
+                        ],
+                    },
+                ]
+            return httpx.Response(200, json=payload)
+        if "/pesquisas/10111/" in url:
+            payload = [
+                {
+                    "id": 329756,
+                    "res": [
+                        {
+                            "localidade": code[:6],
+                            "res": {"2010": f"{0.55 + idx * 0.03:.3f}"},
+                        }
+                        for idx, (code, _, _, _, _) in enumerate(munis)
+                    ],
+                }
+            ]
+            return httpx.Response(200, json=payload)
         payload = [
             {
                 "id": 30279,
                 "res": [
                     {
                         "localidade": code[:6],
-                        "res": {"2018": "12.1", "2019": "11.8", "2020": "11.5", "2022": "10.9"},
+                        "res": {
+                            "2018": "12.1",
+                            "2019": "11.8",
+                            "2020": "11.5",
+                            "2022": "10.9",
+                            "2023": "10.4",
+                            "2024": "9.9",
+                        },
                     }
                     for code, _, _, _, _ in munis
                 ],
@@ -244,20 +339,29 @@ def test_wave4_connectors_and_end_to_end_pipeline(tmp_path: Path) -> None:
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     artifacts = OutcomesConnector(uf_codes=("11",), client=client).fetch(settings.raw_dir)
-    assert len(artifacts) == 2
+    assert len(artifacts) == 5
     assert all(a.size_bytes > 0 for a in artifacts)
 
     staging_counts = run_wave4_staging_pipeline(settings)
     assert staging_counts["municipal_outcomes"] > 0
+    assert staging_counts["municipality_idhm"] == 8
 
     mart_counts = build_wave4_marts(settings)
     assert mart_counts["marts.fct_municipal_outcomes"] == staging_counts["municipal_outcomes"]
     assert mart_counts["marts.fct_causal_panel"] == staging_counts["municipal_outcomes"]
+    assert mart_counts["marts.dim_municipality_idhm"] == 8
 
     feat_counts = run_wave4_causal_pipeline(settings)
     assert feat_counts["features.causal_event_study"] > 0
     assert feat_counts["features.causal_cate_summary"] > 0
     assert feat_counts["features.counterfactual_reallocation"] == 8
+
+    db = DuckDBManager(settings.duckdb_path)
+    cate_strata = {
+        r[0]
+        for r in db.query_fetchall("SELECT DISTINCT stratum_col FROM features.causal_cate_summary")
+    }
+    assert "idhm_tier" in cate_strata
 
     report = run_data_quality_checks(settings, persist=False)
     checks_by_id = {c.check_id: c for c in report.checks}

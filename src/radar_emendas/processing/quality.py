@@ -713,6 +713,65 @@ def _check_wave3_graph_quality(db_manager: DuckDBManager) -> list[QualityCheckRe
             )
         )
 
+    if _table_exists(db_manager, "marts", "dim_companies") and _table_exists(
+        db_manager, "marts", "fct_amendments_favorecidos"
+    ):
+        vol_row = db_manager.query_fetchall(
+            """
+            WITH priv AS (
+                SELECT
+                    favorecido_cnpj AS cnpj,
+                    SUM(amount_received_brl) AS total_brl
+                FROM marts.fct_amendments_favorecidos
+                WHERE favorecido_cnpj IS NOT NULL
+                    AND legal_nature IS NOT NULL
+                    AND legal_nature NOT LIKE '%Público%'
+                    AND legal_nature NOT LIKE '%Autarquia%'
+                    AND legal_nature NOT IN (
+                        'Município',
+                        'Estado ou Distrito Federal',
+                        'Sociedade de Economia Mista',
+                        'Empresa Pública'
+                    )
+                GROUP BY favorecido_cnpj
+            )
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(p.total_brl), 0.0),
+                COUNT(c.cnpj),
+                COALESCE(SUM(CASE WHEN c.cnpj IS NOT NULL THEN p.total_brl ELSE 0.0 END), 0.0)
+            FROM priv AS p
+            LEFT JOIN marts.dim_companies AS c ON p.cnpj = c.cnpj
+            """
+        )[0]
+        priv_cnt, priv_brl, enr_cnt, enr_brl = (
+            int(vol_row[0] or 0),
+            float(vol_row[1] or 0.0),
+            int(vol_row[2] or 0),
+            float(vol_row[3] or 0.0),
+        )
+        if priv_brl > 0.0:
+            vol_pct = 100.0 * enr_brl / priv_brl
+            vol_status = (
+                CheckStatus.PASS
+                if vol_pct >= 75.0
+                else (CheckStatus.WARN if vol_pct >= 40.0 else CheckStatus.FAIL)
+            )
+            checks.append(
+                QualityCheckResult(
+                    check_id="rfb_private_volume_coverage",
+                    layer="marts",
+                    name="Cobertura do volume financeiro privado enriquecido na RFB",
+                    status=vol_status,
+                    metric_value=round(vol_pct, 2),
+                    threshold=">= 75% do volume privado",
+                    details=(
+                        f"{enr_cnt}/{priv_cnt} CNPJs privados enriquecidos "
+                        f"({vol_pct:.2f}% de R$ {priv_brl / 1e9:.2f} bi)."
+                    ),
+                )
+            )
+
     if _table_exists(db_manager, "features", "network_edges"):
         bad_conf = int(
             _scalar(

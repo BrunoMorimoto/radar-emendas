@@ -557,6 +557,17 @@ def api(
     uvicorn.run("radar_emendas.api.app:app", host=host, port=port, reload=reload)
 
 
+@app.command("export-snapshot")
+def export_snapshot() -> None:
+    """Export compact cloud-ready DuckDB snapshot and GeoJSON cache to `data/published/`."""
+    from radar_emendas.processing.snapshot import export_web_snapshot
+
+    settings = Settings()
+    configure_logging(settings.log_level)
+    summary = export_web_snapshot(settings)
+    typer.echo(summary.model_dump_json(indent=2))
+
+
 @app.command("dashboard")
 def dashboard() -> None:
     """Launch the local Streamlit investigative dashboard."""

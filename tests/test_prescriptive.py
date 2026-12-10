@@ -9,6 +9,11 @@ from radar_emendas.prescriptive.optimizer import (
     AuditOptimizationConstraints,
     optimize_audit_portfolio,
 )
+from radar_emendas.prescriptive.simulator import (
+    ReallocationCandidate,
+    ReallocationConstraints,
+    simulate_counterfactual_reallocation,
+)
 
 
 def _sample_candidates() -> list[AuditCandidate]:
@@ -81,3 +86,49 @@ def test_milp_handles_empty_candidates() -> None:
     assert plan.selected == []
     assert plan.total_amount_brl == 0.0
     assert plan.solver_status == "empty_candidates"
+
+
+def test_lp_simulator_scaling_on_large_budgets_and_regional_deltas() -> None:
+    candidates = [
+        ReallocationCandidate(
+            ibge_code=f"2100{i:02d}5",
+            municipality_name=f"Cidade NE {i}",
+            uf="MA",
+            region="Nordeste",
+            population_reference=25_000,
+            baseline_allocation_brl=500_000.0,
+            atypicality_score=10.0,
+            vagueness_index=15.0,
+            baseline_outcome=3.5,
+            marginal_impact_per_million=0.05,
+        )
+        for i in range(1, 6)
+    ] + [
+        ReallocationCandidate(
+            ibge_code=f"3500{i:02d}8",
+            municipality_name=f"Cidade SE {i}",
+            uf="SP",
+            region="Sudeste",
+            population_reference=100_000,
+            baseline_allocation_brl=20_000_000.0,
+            atypicality_score=85.0,
+            vagueness_index=90.0,
+            baseline_outcome=7.2,
+            marginal_impact_per_million=0.05,
+        )
+        for i in range(1, 6)
+    ]
+    res = simulate_counterfactual_reallocation(
+        candidates,
+        ReallocationConstraints(
+            reallocation_fraction=0.10,
+            max_per_capita_brl=3000.0,
+            max_atypicality_recipient=75.0,
+        ),
+    )
+    assert res.expected_net_gain > 0.0
+    assert res.gainers_count == 5
+    assert res.losers_count == 5
+    assert res.regional_deltas_brl["Nordeste"] > 0.0
+    assert res.regional_deltas_brl["Sudeste"] < 0.0
+    assert abs(sum(res.regional_deltas_brl.values())) < 1.0

@@ -44,8 +44,27 @@ class Settings(BaseSettings):
         return self.data_dir / "features"
 
     @property
-    def duckdb_path(self) -> Path:
+    def published_dir(self) -> Path:
+        return self.data_dir / "published"
+
+    @property
+    def primary_duckdb_path(self) -> Path:
         return self.marts_dir / "radar_emendas.duckdb"
+
+    @property
+    def published_duckdb_path(self) -> Path:
+        return self.published_dir / "radar_emendas_web.duckdb"
+
+    @property
+    def duckdb_path(self) -> Path:
+        if self.primary_duckdb_path.exists() or not self.published_duckdb_path.exists():
+            return self.primary_duckdb_path
+        return self.published_duckdb_path
+
+    @property
+    def is_published_snapshot(self) -> bool:
+        """Return True when running strictly on the trimmed cloud snapshot database."""
+        return (not self.primary_duckdb_path.exists()) and self.published_duckdb_path.exists()
 
     def ensure_directories(self) -> None:
         """Create all required Medallion and model directories idempotently."""

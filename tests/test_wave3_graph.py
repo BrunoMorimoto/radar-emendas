@@ -127,6 +127,38 @@ def test_wave3_connectors_mocked_and_idempotent(tmp_path: Path) -> None:
     ).fetch(tmp_path)
     assert len(seen_urls) == 2
 
+    # Fallback provider (MinhaReceita) + incremental checkpointing test
+    fb_dir = tmp_path / "fallback"
+    fb_urls: list[str] = []
+
+    def fb_handler(request: httpx.Request) -> httpx.Response:
+        fb_urls.append(str(request.url))
+        if "brasilapi.com.br" in request.url.host:
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "cnpj": "22222222000191",
+                "razao_social": "FALLBACK LTDA",
+                "cnae_fiscal": 4711301,
+                "cnae_fiscal_descricao": "Comercio varejista",
+                "cnaes_secundarios": [],
+                "qsa": [],
+            },
+        )
+
+    fb_client = httpx.Client(transport=httpx.MockTransport(fb_handler))
+    fb_arts = RFBCNPJConnector(
+        cnpjs=("22222222000191",),
+        delay_seconds=0.0,
+        checkpoint_every=1,
+        use_fallback=True,
+        client=fb_client,
+    ).fetch(fb_dir)
+    assert len(fb_arts) == 1
+    assert any("minhareceita.org" in u for u in fb_urls)
+    assert (fb_dir / "rfb" / "cnpj_enriched.jsonl").exists()
+
     def tse_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"PK\x05\x06" + b"\x00" * 18)
 

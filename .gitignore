@@ -26,6 +26,12 @@ data/*/*
 *.csv
 *.zip
 
+# Published read-only snapshot & IBGE GeoJSON cache for Streamlit Community Cloud
+!data/published/
+!data/published/radar_emendas_web.duckdb
+!data/published/ibge_geo/
+!data/published/ibge_geo/*.geojson
+
 # Trained models and ML experiment tracking
 models/*
 !models/.gitkeep

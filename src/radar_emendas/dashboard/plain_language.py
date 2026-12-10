@@ -10,6 +10,7 @@ from radar_emendas.analytics import (
     HeadlineFindings,
     HeroFundingSplit,
     PixGrowthSummary,
+    SupplierCoverageSummary,
     SupplierRiskListItem,
 )
 
@@ -67,6 +68,16 @@ _CAUSAL_OUTCOME_SHORT_PTBR: dict[str, str] = {
     "ideb_anos_iniciais": "IDEB Anos Iniciais",
     "ideb_anos_finais": "IDEB Anos Finais",
     "infant_mortality_rate": "Mortalidade Infantil",
+    "log_gdp_per_capita": "PIB per capita (log)",
+    "formal_jobs_per_1k_pop": "Emprego Formal (/mil hab.)",
+    "avg_monthly_wage_sm": "Salário Médio (SM)",
+}
+
+_IDHM_TIER_LABELS_PTBR: dict[str, str] = {
+    "very_high": "IDHM Muito Alto (>= 0,80)",
+    "high": "IDHM Alto (0,70–0,79)",
+    "medium": "IDHM Médio (0,60–0,69)",
+    "low": "IDHM Baixo (< 0,60)",
 }
 
 
@@ -298,8 +309,18 @@ def classify_cnae_alignment(similarity: float | None) -> tuple[str, str]:
     return ("Baixa aderência textual", "re-badge-risk")
 
 
-def build_suppliers_headline(suppliers: list[SupplierRiskListItem]) -> tuple[str, str]:
-    """Build a transparent citizen-focused headline for the Wave 3 RFB supplier sample."""
+def translate_idhm_tier(tier: str | None) -> str:
+    """Translate IDHM 2010 baseline tier slug into readable PT-BR."""
+    if not tier:
+        return "IDHM não informado"
+    return _IDHM_TIER_LABELS_PTBR.get(tier.strip().lower(), tier)
+
+
+def build_suppliers_headline(
+    suppliers: list[SupplierRiskListItem],
+    coverage: SupplierCoverageSummary | None = None,
+) -> tuple[str, str]:
+    """Build a transparent citizen-focused headline for the Wave 3 RFB supplier coverage."""
     n_sup = len(suppliers)
     total_brl = sum(s.total_received_brl for s in suppliers)
     with_camp = sum(
@@ -307,15 +328,30 @@ def build_suppliers_headline(suppliers: list[SupplierRiskListItem]) -> tuple[str
     )
     max_parl = max((s.distinct_parliamentarians for s in suppliers), default=0)
 
-    headline = (
-        f"Na amostra das {n_sup} maiores empresas recebedoras ({_compact_brl(total_brl)}), "
-        f"{with_camp} têm ligação direta ou via sócios com campanhas de 2022 no TSE."
-    )
-    subheadline = (
-        "Os CNPJs abaixo são as maiores beneficiárias já enriquecidas na Receita Federal "
-        f"(alcance de até {max_parl} parlamentares em uma única empresa). "
-        "Vínculo eleitoral ou atividade atípica é sinal de atenção, não prova de irregularidade."
-    )
+    if coverage is not None and coverage.total_private_brl > 0.0 and coverage.coverage_pct > 0.0:
+        cov_pct_str = _ptbr_decimal(coverage.coverage_pct, 1)
+        headline = (
+            f"Nas {_ptbr_int(n_sup)} maiores empresas privadas "
+            f"({cov_pct_str}% de toda a verba paga a CNPJs privados — {_compact_brl(total_brl)}), "
+            f"{_ptbr_int(with_camp)} têm ligação direta ou via sócios com campanhas de 2022 no TSE."
+        )
+        subheadline = (
+            f"Os dados da Receita Federal e TSE cruzam os {_ptbr_int(n_sup)} principais "
+            f"fornecedores (alcance de até {max_parl} parlamentares em uma única empresa). "
+            "Vínculo eleitoral ou atividade atípica é sinal de atenção, "
+            "não prova de irregularidade."
+        )
+    else:
+        headline = (
+            f"Na amostra das {n_sup} maiores empresas recebedoras ({_compact_brl(total_brl)}), "
+            f"{with_camp} têm ligação direta ou via sócios com campanhas de 2022 no TSE."
+        )
+        subheadline = (
+            "Os CNPJs abaixo são as maiores beneficiárias já enriquecidas na Receita Federal "
+            f"(alcance de até {max_parl} parlamentares em uma única empresa). "
+            "Vínculo eleitoral ou atividade atípica é sinal de atenção, "
+            "não prova de irregularidade."
+        )
     return headline, subheadline
 
 
@@ -374,20 +410,30 @@ def build_causal_headline(es_rows: list[EventStudySeriesRow]) -> tuple[str, str]
     post_2021 = [
         r for r in es_rows if r.treatment_col == "high_pix_2021_exposure" and r.event_time > 0
     ]
-    any_sig_improvement = any(
-        r.p_value < 0.05
-        and (
-            (r.outcome_col == "infant_mortality_rate" and r.estimate < 0.0)
-            or (r.outcome_col != "infant_mortality_rate" and r.estimate > 0.0)
-        )
-        for r in post_2021
+    sig_improved_outcomes = sorted(
+        {
+            _CAUSAL_OUTCOME_SHORT_PTBR.get(r.outcome_col, r.outcome_col)
+            for r in post_2021
+            if r.p_value < 0.05
+            and (
+                (r.outcome_col == "infant_mortality_rate" and r.estimate < 0.0)
+                or (r.outcome_col != "infant_mortality_rate" and r.estimate > 0.0)
+            )
+        }
     )
     n_units = max((r.n_units for r in es_rows), default=0)
+    n_outcomes = len({r.outcome_col for r in es_rows})
 
-    if any_sig_improvement:
+    if sig_improved_outcomes:
+        listed = ", ".join(sig_improved_outcomes[:3])
         headline = (
-            "Cidades que receberam mais Emendas Pix mostraram ganho estatístico em ao menos "
-            "um indicador oficial em relação a cidades parecidas."
+            f"Cidades com mais Emendas Pix mostraram melhora estatística em {listed}, "
+            "enquanto outros indicadores sociais não apresentaram diferença comprovada."
+        )
+    elif n_outcomes > 3:
+        headline = (
+            "Até agora, cidades que receberam mais Emendas Pix não melhoraram mais em educação, "
+            "saúde, PIB ou emprego formal do que cidades parecidas."
         )
     else:
         headline = (
@@ -396,9 +442,9 @@ def build_causal_headline(es_rows: list[EventStudySeriesRow]) -> tuple[str, str]
         )
 
     subheadline = (
-        f"Acompanhamos até {_ptbr_int(n_units)} municípios antes e depois dos repasses "
-        "(2017–2023). Efeito nulo no curto prazo pode refletir tanto baixa focalização quanto "
-        "tempo natural para obras e compras aparecerem nas notas oficiais."
+        f"Acompanhamos até {_ptbr_int(n_units)} municípios em {max(n_outcomes, 1)} indicador(es) "
+        "oficiais (2017–2024). Efeito nulo no curto prazo pode refletir tanto baixa focalização "
+        "quanto tempo natural para obras e compras aparecerem nas estatísticas oficiais."
     )
     return headline, subheadline
 

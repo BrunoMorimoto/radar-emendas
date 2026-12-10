@@ -119,12 +119,13 @@ def _fetch_or_load_geojson(
     url: str,
     cache_path: Path,
     *,
+    fallback_cache_path: Path | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    if cache_path.exists() and cache_path.stat().st_size > 0:
-        return json.loads(cache_path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    for candidate in (cache_path, fallback_cache_path):
+        if candidate is not None and candidate.exists() and candidate.stat().st_size > 0:
+            return json.loads(candidate.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
 
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
     own_client = client is None
     http_client = client or httpx.Client(
         timeout=30.0,
@@ -139,7 +140,11 @@ def _fetch_or_load_geojson(
         if own_client:
             http_client.close()
 
-    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(payload), encoding="utf-8")
+    except OSError as exc:
+        logger.debug("Skipping local GeoJSON write at %s: %s", cache_path, exc)
     return payload  # type: ignore[no-any-return]
 
 
@@ -192,7 +197,13 @@ def load_br_uf_geojson(
 ) -> dict[str, Any]:
     """Load or fetch simplified GeoJSON for Brazil's 27 federative units (UFs)."""
     cache_path = settings.raw_dir / "ibge_geo" / "uf_br.geojson"
-    payload = _fetch_or_load_geojson(IBGE_BR_UF_URL, cache_path, client=client)
+    fallback_path = settings.published_dir / "ibge_geo" / "uf_br.geojson"
+    payload = _fetch_or_load_geojson(
+        IBGE_BR_UF_URL,
+        cache_path,
+        fallback_cache_path=fallback_path,
+        client=client,
+    )
     for feat in payload.get("features", []):
         props = feat.setdefault("properties", {})
         codarea = str(props.get("codarea") or "")
@@ -213,6 +224,12 @@ def load_uf_municipalities_geojson(
     if uf_code is None:
         raise ValueError(f"Unknown Brazilian UF sigla: {uf!r}.")
     cache_path = settings.raw_dir / "ibge_geo" / f"muni_{uf_code}.geojson"
+    fallback_path = settings.published_dir / "ibge_geo" / f"muni_{uf_code}.geojson"
     url = IBGE_UF_MUNI_URL_TEMPLATE.format(uf_code=uf_code)
-    payload = _fetch_or_load_geojson(url, cache_path, client=client)
+    payload = _fetch_or_load_geojson(
+        url,
+        cache_path,
+        fallback_cache_path=fallback_path,
+        client=client,
+    )
     return rewind_geojson_for_plotly(payload)

@@ -54,6 +54,12 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
         db_manager, "staging", "municipal_outcomes", outcomes_parquet
     )
 
+    idhm_parquet = settings.staging_dir / "municipality_idhm.parquet"
+    if idhm_parquet.exists():
+        loaded["staging.municipality_idhm"] = _register_parquet_table(
+            db_manager, "staging", "municipality_idhm", idhm_parquet
+        )
+
     mayoral_parquet = settings.staging_dir / "tse_mayoral_elections.parquet"
     if mayoral_parquet.exists():
         loaded["staging.tse_mayoral_elections"] = _register_parquet_table(
@@ -66,9 +72,31 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
         has_risk = _table_exists(conn, "features", "municipality_risk_profile")
         has_scored = _table_exists(conn, "features", "municipality_year_scored")
 
-        if has_dim_muni:
+        has_idhm = "staging.municipality_idhm" in loaded
+        if has_idhm:
             conn.execute(
                 """
+                CREATE OR REPLACE TABLE marts.dim_municipality_idhm AS
+                SELECT ibge_code, idhm_2010, idhm_tier
+                FROM staging.municipality_idhm
+                """
+            )
+            loaded["marts.dim_municipality_idhm"] = loaded["staging.municipality_idhm"]
+
+        idhm_join = (
+            "LEFT JOIN marts.dim_municipality_idhm AS idhm ON o.ibge_code = idhm.ibge_code"
+            if has_idhm
+            else ""
+        )
+        idhm_cols = (
+            "idhm.idhm_2010, idhm.idhm_tier,"
+            if has_idhm
+            else "CAST(NULL AS DOUBLE) AS idhm_2010, CAST(NULL AS VARCHAR) AS idhm_tier,"
+        )
+
+        if has_dim_muni:
+            conn.execute(
+                f"""
                 CREATE OR REPLACE TABLE marts.fct_municipal_outcomes AS
                 SELECT
                     o.ibge_code,
@@ -76,6 +104,19 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                     o.ideb_anos_iniciais,
                     o.ideb_anos_finais,
                     o.infant_mortality_rate,
+                    o.gdp_per_capita_brl,
+                    CASE
+                        WHEN o.gdp_per_capita_brl IS NOT NULL AND o.gdp_per_capita_brl >= 0.0
+                        THEN LN(1.0 + o.gdp_per_capita_brl)
+                    END AS log_gdp_per_capita,
+                    o.formal_jobs_count,
+                    CASE
+                        WHEN o.formal_jobs_count IS NOT NULL
+                             AND COALESCE(m.population_reference, 0) > 0
+                        THEN 1000.0 * o.formal_jobs_count / CAST(m.population_reference AS DOUBLE)
+                    END AS formal_jobs_per_1k_pop,
+                    o.avg_monthly_wage_sm,
+                    {idhm_cols}
                     m.municipality_name,
                     m.uf,
                     m.region,
@@ -84,11 +125,12 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                 FROM staging.municipal_outcomes AS o
                 LEFT JOIN marts.dim_municipalities AS m
                     ON o.ibge_code = m.ibge_code
+                {idhm_join}
                 """
             )
         else:
             conn.execute(
-                """
+                f"""
                 CREATE OR REPLACE TABLE marts.fct_municipal_outcomes AS
                 SELECT
                     o.ibge_code,
@@ -96,12 +138,22 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                     o.ideb_anos_iniciais,
                     o.ideb_anos_finais,
                     o.infant_mortality_rate,
+                    o.gdp_per_capita_brl,
+                    CASE
+                        WHEN o.gdp_per_capita_brl IS NOT NULL AND o.gdp_per_capita_brl >= 0.0
+                        THEN LN(1.0 + o.gdp_per_capita_brl)
+                    END AS log_gdp_per_capita,
+                    o.formal_jobs_count,
+                    CAST(NULL AS DOUBLE) AS formal_jobs_per_1k_pop,
+                    o.avg_monthly_wage_sm,
+                    {idhm_cols}
                     CAST(NULL AS VARCHAR) AS municipality_name,
                     CAST(NULL AS VARCHAR) AS uf,
                     CAST(NULL AS VARCHAR) AS region,
                     CAST(NULL AS BIGINT) AS population_reference,
                     CAST(NULL AS VARCHAR) AS population_tier
                 FROM staging.municipal_outcomes AS o
+                {idhm_join}
                 """
             )
         out_cnt = conn.execute("SELECT COUNT(*) FROM marts.fct_municipal_outcomes").fetchone()
@@ -234,6 +286,13 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                 o.ideb_anos_iniciais,
                 o.ideb_anos_finais,
                 o.infant_mortality_rate,
+                o.gdp_per_capita_brl,
+                o.log_gdp_per_capita,
+                o.formal_jobs_count,
+                o.formal_jobs_per_1k_pop,
+                o.avg_monthly_wage_sm,
+                o.idhm_2010,
+                o.idhm_tier,
                 o.municipality_name,
                 o.uf,
                 o.region,
@@ -320,7 +379,15 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                             MAX(CASE WHEN year = 2023 THEN ideb_anos_finais END)
                                 AS ideb_anos_finais_2023,
                             MAX(CASE WHEN year = 2022 THEN infant_mortality_rate END)
-                                AS infant_mortality_2022
+                                AS infant_mortality_2022,
+                            MAX(CASE WHEN year = 2023 THEN infant_mortality_rate END)
+                                AS infant_mortality_2023,
+                            MAX(CASE WHEN year = 2023 THEN log_gdp_per_capita END)
+                                AS log_gdp_per_capita_2023,
+                            MAX(CASE WHEN year = 2023 THEN formal_jobs_per_1k_pop END)
+                                AS formal_jobs_per_1k_2023,
+                            MAX(CASE WHEN year = 2023 THEN avg_monthly_wage_sm END)
+                                AS avg_monthly_wage_sm_2023
                         FROM marts.fct_municipal_outcomes
                         GROUP BY ibge_code
                     ),
@@ -346,6 +413,10 @@ def build_wave4_marts(settings: Settings) -> dict[str, int]:
                         o.ideb_anos_iniciais_2023,
                         o.ideb_anos_finais_2023,
                         o.infant_mortality_2022,
+                        o.infant_mortality_2023,
+                        o.log_gdp_per_capita_2023,
+                        o.formal_jobs_per_1k_2023,
+                        o.avg_monthly_wage_sm_2023,
                         pm.pix_2021_2023_brl / NULLIF(CAST(pm.population_reference AS DOUBLE), 0.0)
                             AS pix_post_per_capita,
                         LN(

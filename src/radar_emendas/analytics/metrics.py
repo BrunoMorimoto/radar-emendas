@@ -90,6 +90,11 @@ def get_project_status(settings: Settings) -> ProjectStatus:
     """Inspect local Medallion layers and DuckDB schema availability."""
     db_exists = settings.duckdb_path.exists()
     schemas: list[str] = []
+    raw_cnt = _count_data_files(settings.raw_dir)
+    staging_cnt = _count_data_files(settings.staging_dir)
+    marts_cnt = _count_data_files(settings.marts_dir)
+    feature_cnt = _count_data_files(settings.features_dir)
+
     if db_exists:
         manager = DuckDBManager(settings.duckdb_path)
         rows = manager.query_fetchall(
@@ -101,14 +106,31 @@ def get_project_status(settings: Settings) -> ProjectStatus:
             """
         )
         schemas = [row[0] for row in rows]
+        if raw_cnt == 0 and _has_table(settings, "marts", "dim_published_metadata"):
+            meta_rows = manager.query_fetchall(
+                """
+                SELECT
+                    raw_files_count,
+                    staging_tables_count,
+                    marts_tables_count,
+                    features_tables_count
+                FROM marts.dim_published_metadata
+                LIMIT 1
+                """
+            )
+            if meta_rows:
+                raw_cnt = int(meta_rows[0][0] or 0)
+                staging_cnt = max(staging_cnt, int(meta_rows[0][1] or 0))
+                marts_cnt = max(marts_cnt, int(meta_rows[0][2] or 0))
+                feature_cnt = max(feature_cnt, int(meta_rows[0][3] or 0))
 
     return ProjectStatus(
         duckdb_exists=db_exists,
         duckdb_path=str(settings.duckdb_path),
-        raw_files_count=_count_data_files(settings.raw_dir),
-        staging_files_count=_count_data_files(settings.staging_dir),
-        marts_files_count=_count_data_files(settings.marts_dir),
-        feature_files_count=_count_data_files(settings.features_dir),
+        raw_files_count=raw_cnt,
+        staging_files_count=staging_cnt,
+        marts_files_count=marts_cnt,
+        feature_files_count=feature_cnt,
         schemas=schemas,
     )
 

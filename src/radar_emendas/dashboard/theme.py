@@ -381,6 +381,97 @@ header[data-testid="stHeader"],
   font-size: 0.76rem;
   color: var(--fg-4);
 }
+
+.re-arch-flow {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin: 0.7rem 0 1.05rem 0;
+  flex-wrap: wrap;
+}
+
+.re-arch-step {
+  flex: 1 1 160px;
+  background: linear-gradient(160deg, var(--panel), var(--panel-2));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  position: relative;
+}
+
+.re-arch-step-num {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 0.2rem;
+}
+
+.re-arch-step-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.re-arch-step-sub {
+  font-size: 0.75rem;
+  color: var(--fg-3);
+  margin-top: 0.18rem;
+  line-height: 1.3;
+}
+
+.re-arch-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-4);
+  font-size: 1.15rem;
+  font-weight: 600;
+  padding: 0 0.1rem;
+}
+
+.re-model-box {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1.05rem;
+  margin-bottom: 0.65rem;
+}
+
+.re-entity-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.35rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.re-entity-node {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.45rem;
+  text-align: center;
+}
+
+.re-coverage-track {
+  height: 12px;
+  background: var(--panel-3);
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 0.45rem 0 0.35rem 0;
+}
+
+.re-coverage-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2563EB, #3DD68C);
+  border-radius: 999px;
+}
 </style>
 """
 
@@ -531,36 +622,35 @@ def render_findings_grid_html(findings: HeadlineFindings) -> str:
         if findings.pix_growth_multiple and findings.pix_growth_multiple >= 1.2
         else f" · {findings.year_label}"
     )
-    card1_sub = f"em {format_int(findings.municipalities_count)} municípios{pix_growth_part}"
-
+    card1_sub = (
+        f"{format_int(findings.municipalities_count)} cidades · "
+        f"{pix_growth_part.lstrip(' ·')}"
+    )
     if findings.vague_workplans_pct is not None and findings.workplans_evaluated > 0:
         card2_val = f"{_ptbr_num(findings.vague_workplans_pct, 1)}%"
         card2_sub = (
             f"{format_int(findings.vague_workplans_count)} de "
-            f"{format_int(findings.workplans_evaluated)} planos sem meta/local claros"
+            f"{format_int(findings.workplans_evaluated)} sem meta clara"
         )
     else:
         card2_val = "—"
-        card2_sub = "Sem textos de plano avaliados neste recorte"
+        card2_sub = "Sem planos avaliados"
 
     card3_val = format_brl(findings.zero_vote_total_brl, compact=True)
     if findings.zero_vote_total_brl > 0:
         card3_sub = (
-            f"{format_int(findings.zero_vote_authors_count)} parlamentares em "
-            f"{format_int(findings.zero_vote_municipalities_count)} cidades (TSE)"
+            f"{format_int(findings.zero_vote_authors_count)} autores · "
+            f"{format_int(findings.zero_vote_municipalities_count)} cidades"
         )
     else:
-        card3_sub = "Nenhum repasse com 0 votos identificado neste recorte"
+        card3_sub = "Sem repasses com 0 votos"
 
     cnt_out = findings.outlier_municipalities_count
     card4_val = f"{format_int(cnt_out)} {'cidade' if cnt_out == 1 else 'cidades'}"
     if findings.outlier_municipalities_count > 0:
-        card4_sub = (
-            f"{format_brl(findings.outlier_total_brl, compact=True)} "
-            f"muito acima do padrão do porte"
-        )
+        card4_sub = f"{format_brl(findings.outlier_total_brl, compact=True)} acima do padrão"
     else:
-        card4_sub = "Nenhuma cidade muito acima do padrão neste recorte"
+        card4_sub = "Nenhuma cidade fora do padrão"
 
     cards = [
         (
@@ -626,8 +716,9 @@ def apply_cockpit_plotly_layout(fig: Any, *, height: int = 440, title: str | Non
         },
         "hoverlabel": {
             "bgcolor": "#1B1A17",
-            "bordercolor": "rgba(250,250,249,0.22)",
-            "font": {"color": "#FAFAF9", "size": 12},
+            "bordercolor": "rgba(250,250,249,0.24)",
+            "font": {"family": "Inter, sans-serif", "color": "#FAFAF9", "size": 12},
+            "align": "left",
         },
     }
     if title:
