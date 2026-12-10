@@ -70,6 +70,10 @@ _CAUSAL_OUTCOME_SHORT_PTBR: dict[str, str] = {
 }
 
 
+def _ptbr_int(val: int) -> str:
+    return f"{int(val):,}".replace(",", ".")
+
+
 def _ptbr_decimal(val: float, decimals: int = 1) -> str:
     return f"{val:,.{decimals}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -353,14 +357,14 @@ def summarize_causal_outcome(
     sign = "+" if target.estimate >= 0 else ""
     est_txt = f"{sign}{_ptbr_decimal(target.estimate, 3)}"
     p_txt = _ptbr_decimal(target.p_value, 3)
-    detail = f"Diferença {est_txt} (p={p_txt}) · {target.n_units} cidades"
+    detail = f"Diferença {est_txt} (p={p_txt}) · {_ptbr_int(target.n_units)} cidades"
     return {
         "label": _CAUSAL_OUTCOME_SHORT_PTBR.get(outcome_col, outcome_col),
         "verdict": verdict,
         "badge_cls": badge_cls,
         "detail": detail,
         "parallel_pass": target.parallel_trends_pass,
-        "n_units": str(target.n_units),
+        "n_units": _ptbr_int(target.n_units),
         "estimate_txt": est_txt,
     }
 
@@ -392,9 +396,9 @@ def build_causal_headline(es_rows: list[EventStudySeriesRow]) -> tuple[str, str]
         )
 
     subheadline = (
-        f"Acompanhamos até {n_units} municípios antes e depois dos repasses (2017–2023). "
-        "Efeito nulo no curto prazo pode refletir tanto baixa focalização quanto tempo natural "
-        "para obras e compras aparecerem nas notas oficiais."
+        f"Acompanhamos até {_ptbr_int(n_units)} municípios antes e depois dos repasses "
+        "(2017–2023). Efeito nulo no curto prazo pode refletir tanto baixa focalização quanto "
+        "tempo natural para obras e compras aparecerem nas notas oficiais."
     )
     return headline, subheadline
 

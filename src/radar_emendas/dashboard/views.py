@@ -33,6 +33,7 @@ from radar_emendas.analytics import (
 )
 from radar_emendas.config import Settings
 from radar_emendas.dashboard.geo import (
+    UF_CENTROIDS,
     UF_CODE_TO_SIGLA,
     UF_NAMES,
     UF_SIGLA_TO_CODE,
@@ -72,35 +73,35 @@ from radar_emendas.prescriptive import (
 from radar_emendas.processing.quality import CheckStatus, DataQualityReport
 
 _MAP_LAYERS: dict[str, tuple[str, str, str, list[str]]] = {
-    "Fora da curva": (
-        "mean_atypicality_score",
-        "atypicality_score",
-        "Desvio frente a cidades do mesmo porte (0–100)",
-        ["#1B1A17", "#6B3A2E", "#B84733", "#E05A47"],
-    ),
     "R$/morador": (
         "amount_per_capita",
         "amount_per_capita",
         "Total recebido por habitante (R$/hab)",
-        ["#1B1A17", "#1E3A5F", "#2563EB", "#60A5FA"],
+        ["#172A46", "#1D4ED8", "#0EA5E9", "#10B981", "#D97706"],
+    ),
+    "Volume total": (
+        "total_amount_brl",
+        "amount_brl",
+        "Volume total de emendas mapeadas (R$)",
+        ["#142922", "#047857", "#10B981", "#38BDF8", "#D97706"],
+    ),
+    "Fora da curva": (
+        "mean_atypicality_score",
+        "atypicality_score",
+        "Desvio frente a cidades do mesmo porte (0–100)",
+        ["#2B1818", "#991B1B", "#DC2626", "#F97316", "#FBBF24"],
     ),
     "Planos vagos": (
         "mean_vagueness_index",
         "mean_vagueness_index",
         "Quanto maior, menos detalhes sobre o gasto (0–100)",
-        ["#1B1A17", "#4D3C1A", "#B45309", "#F59E0B"],
+        ["#2B2112", "#92400E", "#D97706", "#F59E0B", "#FDE047"],
     ),
     "IDEB": (
         "mean_ideb_2023",
         "ideb_2023",
         "Nota na educação — IDEB Anos Iniciais 2023 (INEP)",
-        ["#6B2D26", "#4B3F2F", "#1E5242", "#3DD68C"],
-    ),
-    "Simulação": (
-        "reallocation_delta_brl",
-        "reallocation_delta_brl",
-        "Ganho ou perda simulada na redistribuição (R$)",
-        ["#E05A47", "#22201D", "#2E7D5B", "#3DD68C"],
+        ["#991B1B", "#D97706", "#10B981", "#34D399"],
     ),
 }
 
@@ -193,27 +194,28 @@ def _extract_selected_location(event: Any) -> str | None:
 
 
 def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> None:
+    """Render full-width citizen-friendly dossier for a selected municipality."""
     dossier = get_municipality_dossier(settings, ibge_code)
     if dossier is None:
         st.warning(f"Cidade `{ibge_code}` não encontrada na base.")
-        if st.button("Voltar ao ranking", key="back_missing_muni"):
+        if st.button("Voltar ao panorama", key="back_missing_muni"):
             st.session_state["selected_ibge"] = None
             st.rerun()
         return
 
     tier_label = translate_population_tier(dossier.population_tier)
-    c_title, c_back = st.columns([2.15, 1.55])
+    c_title, c_back = st.columns([3.4, 1.0], vertical_alignment="center")
     with c_title:
         st.markdown(
-            f'<div class="re-serif" style="font-size:1.45rem;">'
-            f"{html.escape(dossier.municipality_name)} ({html.escape(dossier.uf)})</div>"
-            f'<div class="re-sub">{html.escape(dossier.region)} · '
+            f'<div class="re-serif" style="font-size:1.85rem;line-height:1.15;">'
+            f"{html.escape(dossier.municipality_name)} — {html.escape(dossier.uf)}</div>"
+            f'<div class="re-sub" style="font-size:0.86rem;">{html.escape(dossier.region)} · '
             f"{html.escape(format_int(dossier.population_reference))} habitantes · "
-            f"{html.escape(tier_label)}</div>",
+            f"{html.escape(tier_label)} · Código IBGE {html.escape(dossier.ibge_code)}</div>",
             unsafe_allow_html=True,
         )
     with c_back:
-        if st.button("← Voltar", key="back_to_ranking", width="stretch"):
+        if st.button("← Voltar ao panorama", key="back_to_ranking", width="stretch"):
             st.session_state["selected_ibge"] = None
             st.rerun()
 
@@ -239,13 +241,13 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
             f"(mediana das cidades com {tier_label.lower()}: {format_brl(peer_med_pc)}/morador)."
         )
         st.markdown(
-            f'<div class="re-headline-box" style="padding:0.65rem 0.85rem;">'
-            f'<div style="font-size:0.86rem;color:#FAFAF9;font-weight:500;">'
+            f'<div class="re-headline-box">'
+            f'<div class="re-headline-title" style="font-size:1.15rem;">'
             f"{html.escape(summary_line)}</div></div>",
             unsafe_allow_html=True,
         )
 
-    k1, k2 = st.columns(2)
+    k1, k2, k3, k4 = st.columns(4)
     k1.markdown(
         render_kpi_card(
             "Total recebido",
@@ -274,7 +276,6 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
         ),
         unsafe_allow_html=True,
     )
-    k3, k4 = st.columns(2)
     k3.markdown(
         render_kpi_card(
             "Clareza dos planos",
@@ -289,83 +290,102 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
         unsafe_allow_html=True,
     )
 
-    if dossier.workplan_samples:
-        st.markdown("**No que disseram que o dinheiro seria gasto?**")
-        for wp in dossier.workplan_samples[:4]:
-            theme_pt = translate_theme(wp.inferred_theme)
-            v_lbl, v_cls = classify_vagueness_label(wp.vagueness_index)
-            snippet = truncate_workplan_text(wp.object_text, max_chars=210)
-            st.markdown(
-                f'<div class="re-quote">'
-                f'<div style="display:flex;justify-content:space-between;align-items:center;'
-                f'gap:0.4rem;flex-wrap:wrap;margin-bottom:0.25rem;">'
-                f'<span class="tn" style="font-size:0.75rem;color:#D6D4CF;font-weight:600;">'
-                f"{wp.fiscal_year} · {html.escape(format_brl(wp.amount_brl, compact=True))} · "
-                f"{html.escape(theme_pt)}</span>"
-                f'<span class="re-badge {v_cls}">{html.escape(v_lbl)}</span></div>'
-                f'<div style="font-size:0.79rem;color:#FAFAF9;line-height:1.35;">'
-                f'"{html.escape(snippet)}"</div></div>',
-                unsafe_allow_html=True,
-            )
-
-    if dossier.top_authors:
-        st.markdown("**Quem mais enviou emendas para esta cidade**")
-        for auth in dossier.top_authors[:5]:
-            if auth.zero_vote_municipality:
-                vote_badge = '<span class="re-badge re-badge-risk">0 votos nesta cidade</span>'
-            elif auth.author_matched_tse and auth.municipality_votes is not None:
-                vote_badge = (
-                    f'<span class="re-badge re-badge-pass">'
-                    f"{html.escape(format_int(auth.municipality_votes))} votos na cidade</span>"
+    col_wp, col_auth = st.columns([1.25, 1.0], gap="large")
+    with col_wp:
+        st.markdown(
+            '<div class="re-section-title" style="font-size:1.15rem;margin-bottom:0.45rem;">'
+            "No que disseram que o dinheiro seria gasto?</div>",
+            unsafe_allow_html=True,
+        )
+        if dossier.workplan_samples:
+            for wp in dossier.workplan_samples[:5]:
+                theme_pt = translate_theme(wp.inferred_theme)
+                v_lbl, v_cls = classify_vagueness_label(wp.vagueness_index)
+                snippet = truncate_workplan_text(wp.object_text, max_chars=240)
+                st.markdown(
+                    f'<div class="re-quote">'
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                    f'gap:0.4rem;flex-wrap:wrap;margin-bottom:0.25rem;">'
+                    f'<span class="tn" style="font-size:0.78rem;color:#D6D4CF;font-weight:600;">'
+                    f"{wp.fiscal_year} · {html.escape(format_brl(wp.amount_brl, compact=True))} · "
+                    f"{html.escape(theme_pt)}</span>"
+                    f'<span class="re-badge {v_cls}">{html.escape(v_lbl)}</span></div>'
+                    f'<div style="font-size:0.84rem;color:#FAFAF9;line-height:1.4;">'
+                    f'"{html.escape(snippet)}"</div></div>',
+                    unsafe_allow_html=True,
                 )
-            else:
-                vote_badge = (
-                    '<span class="re-badge re-badge-warn">'
-                    "Emenda coletiva / sem vínculo TSE</span>"
-                )
-            st.markdown(
-                f'<div style="display:flex;justify-content:space-between;align-items:center;'
-                f'gap:0.4rem;font-size:0.77rem;padding:0.28rem 0;'
-                f'border-bottom:1px solid rgba(250,250,249,0.06);">'
-                f'<div><b>{html.escape(auth.author_name_norm)}</b> '
-                f'<span class="tn" style="color:#A6A39C;">({auth.fiscal_year} · '
-                f"{html.escape(format_brl(auth.amount_brl, compact=True))})</span></div>"
-                f"{vote_badge}</div>",
-                unsafe_allow_html=True,
-            )
+        else:
+            st.caption("Nenhum texto detalhado de plano de trabalho registrado para esta cidade.")
 
-    if dossier.outcomes:
-        out_df = pl.DataFrame([o.model_dump() for o in dossier.outcomes]).to_pandas()
-        if out_df["ideb_anos_iniciais"].notna().any():
-            plot_df = out_df.rename(
-                columns={
-                    "ideb_anos_iniciais": "Anos Iniciais",
-                    "ideb_anos_finais": "Anos Finais",
-                }
-            )
-            fig = px.line(
-                plot_df,
-                x="year",
-                y=["Anos Iniciais", "Anos Finais"],
-                markers=True,
-                color_discrete_sequence=["#3DD68C", "#60A5FA"],
-            )
-            st.markdown("**Nota na educação (IDEB)**")
-            apply_cockpit_plotly_layout(fig, height=185, title=None)
-            fig.update_layout(
-                showlegend=True,
-                yaxis_title=None,
-                xaxis_title=None,
-                margin={"t": 34, "b": 12, "l": 8, "r": 8},
-                legend={
-                    "orientation": "h",
-                    "yanchor": "bottom",
-                    "y": 1.02,
-                    "x": 0.0,
-                    "title_text": "",
-                },
-            )
-            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    with col_auth:
+        st.markdown(
+            '<div class="re-section-title" style="font-size:1.15rem;margin-bottom:0.45rem;">'
+            "Quem mais enviou emendas para esta cidade</div>",
+            unsafe_allow_html=True,
+        )
+        if dossier.top_authors:
+            for auth in dossier.top_authors[:6]:
+                if auth.zero_vote_municipality:
+                    vote_badge = '<span class="re-badge re-badge-risk">0 votos nesta cidade</span>'
+                elif auth.author_matched_tse and auth.municipality_votes is not None:
+                    vote_badge = (
+                        f'<span class="re-badge re-badge-pass">'
+                        f"{html.escape(format_int(auth.municipality_votes))} votos</span>"
+                    )
+                else:
+                    vote_badge = (
+                        '<span class="re-badge re-badge-warn">'
+                        "Emenda coletiva / sem vínculo TSE</span>"
+                    )
+                st.markdown(
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                    f'gap:0.5rem;font-size:0.82rem;padding:0.4rem 0;'
+                    f'border-bottom:1px solid rgba(250,250,249,0.08);">'
+                    f'<div><b>{html.escape(auth.author_name_norm)}</b> '
+                    f'<span class="tn" style="color:#A6A39C;">({auth.fiscal_year} · '
+                    f"{html.escape(format_brl(auth.amount_brl, compact=True))})</span></div>"
+                    f"{vote_badge}</div>",
+                    unsafe_allow_html=True,
+                )
+        else:
+            st.caption("Sem autoria individual desagregada para esta cidade.")
+
+        if dossier.outcomes:
+            out_df = pl.DataFrame([o.model_dump() for o in dossier.outcomes]).to_pandas()
+            if out_df["ideb_anos_iniciais"].notna().any():
+                plot_df = out_df.rename(
+                    columns={
+                        "ideb_anos_iniciais": "Anos Iniciais",
+                        "ideb_anos_finais": "Anos Finais",
+                    }
+                )
+                fig = px.line(
+                    plot_df,
+                    x="year",
+                    y=["Anos Iniciais", "Anos Finais"],
+                    markers=True,
+                    color_discrete_sequence=["#3DD68C", "#60A5FA"],
+                )
+                st.markdown(
+                    '<div class="re-section-title" style="font-size:1.1rem;'
+                    'margin-top:1.0rem;">Nota na educação (IDEB)</div>',
+                    unsafe_allow_html=True,
+                )
+                apply_cockpit_plotly_layout(fig, height=230, title=None)
+                fig.update_layout(
+                    showlegend=True,
+                    yaxis_title=None,
+                    xaxis_title=None,
+                    margin={"t": 34, "b": 14, "l": 36, "r": 12},
+                    legend={
+                        "orientation": "h",
+                        "yanchor": "bottom",
+                        "y": 1.02,
+                        "x": 0.0,
+                        "title_text": "",
+                    },
+                )
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     with st.expander("Como calculamos isso? (Detalhes técnicos)", expanded=False):
         st.caption(
@@ -390,7 +410,7 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
                         contrib = float(item.get("contribution", 0.0))
                         st.markdown(
                             f'<div style="display:flex;justify-content:space-between;'
-                            f'font-size:0.76rem;padding:0.15rem 0;border-bottom:'
+                            f'font-size:0.78rem;padding:0.2rem 0;border-bottom:'
                             f'1px solid rgba(250,250,249,0.06);">'
                             f"<span>{feat_pt}</span>"
                             f'<span class="tn" style="color:#E05A47;">{contrib:+.3f}</span></div>',
@@ -400,9 +420,9 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
             r = dossier.reallocation
             delta_sign = "+" if r.delta_brl >= 0 else ""
             st.markdown(
-                f'<div class="re-card-subtle" style="margin-top:0.4rem;">'
+                f'<div class="re-card-subtle" style="margin-top:0.5rem;">'
                 f'<div class="re-hero-label">Simulador de redistribuição</div>'
-                f'<div class="tn" style="font-size:0.82rem;margin-top:0.2rem;">'
+                f'<div class="tn" style="font-size:0.84rem;margin-top:0.2rem;">'
                 f"Pix 2023 real: <b>{html.escape(format_brl(r.baseline_brl, compact=True))}</b> → "
                 f"Simulado: <b>{html.escape(format_brl(r.simulated_brl, compact=True))}</b> "
                 f"({delta_sign}{html.escape(format_brl(r.delta_brl, compact=True))})"
@@ -419,7 +439,7 @@ def _render_municipality_dossier_panel(settings: Settings, ibge_code: str) -> No
                     round(c.mean_vagueness_index, 1) if c.mean_vagueness_index is not None else None
                 ),
             }
-            for c in dossier.cohorts[:10]
+            for c in dossier.cohorts[:12]
         ]
         st.dataframe(cohort_rows, width="stretch", hide_index=True)
 
@@ -439,7 +459,11 @@ def render_municipalities_tab(
     selected_ibge: str | None,
     findings: HeadlineFindings | None = None,
 ) -> None:
-    """Render Tab 1: Citizen-readable 4-finding highlight + 3-column map cockpit."""
+    """Render Tab 1: Editorial vertical flow with protagonist map and full-width dossier."""
+    if selected_ibge:
+        _render_municipality_dossier_panel(settings, selected_ibge)
+        return
+
     growth_raw = _cached_pix_growth(str(settings.duckdb_path), str(settings.data_dir))
     growth = PixGrowthSummary.model_validate(growth_raw)
     resolved_findings = findings or get_headline_findings(
@@ -459,98 +483,68 @@ def render_municipalities_tab(
         unsafe_allow_html=True,
     )
 
-    left_col, center_col, right_col = st.columns([1.05, 2.25, 1.35], gap="medium")
-
-    with left_col, st.container(height=690):
-        pix_txt = html.escape(format_brl(resolved_findings.pix_total_brl, compact=True))
-        cgu_txt = html.escape(format_brl(resolved_findings.cgu_total_brl, compact=True))
-        st.markdown(
-            '<div class="re-serif" style="font-size:1.15rem;">Como o Pix explodiu desde 2020</div>'
-            '<div class="re-sub">Repasses diretos às prefeituras por região e estado</div>'
-            '<div class="tn" style="font-size:0.74rem;color:#A6A39C;margin:0.2rem 0 0.35rem 0;">'
-            f"No recorte: Pix <b>{pix_txt}</b> · CGU <b>{cgu_txt}</b></div>",
-            unsafe_allow_html=True,
+    flt_uf, flt_yr, flt_act = st.columns(
+        [1.45, 1.15, 1.15], gap="medium", vertical_alignment="center"
+    )
+    with flt_uf:
+        uf_options = ["Brasil (Todos os estados)", *sorted(UF_SIGLA_TO_CODE.keys())]
+        if st.session_state.get("_synced_uf_dropdown", "__unset__") != selected_uf:
+            st.session_state["uf_dropdown_select"] = (
+                selected_uf if selected_uf in uf_options else uf_options[0]
+            )
+            st.session_state["_synced_uf_dropdown"] = selected_uf
+        picked_uf = st.selectbox(
+            "Recorte por estado",
+            options=uf_options,
+            label_visibility="collapsed",
+            key="uf_dropdown_select",
         )
+        new_uf = None if picked_uf.startswith("Brasil") else picked_uf
+        if new_uf != selected_uf:
+            st.session_state["selected_uf"] = new_uf
+            st.session_state["_synced_uf_dropdown"] = new_uf
+            st.session_state["selected_ibge"] = None
+            st.rerun()
 
-        if growth.yearly_series:
-            y_df = pl.DataFrame([pt.model_dump() for pt in growth.yearly_series]).to_pandas()
-            y_df["brl_bi"] = y_df["total_brl"] / 1e9
-            fig_sp = px.area(
-                y_df,
-                x="fiscal_year",
-                y="brl_bi",
-                markers=True,
-                color_discrete_sequence=["#E05A47"],
-                labels={"fiscal_year": "", "brl_bi": "R$ bi"},
-            )
-            apply_cockpit_plotly_layout(
-                fig_sp, height=175, title="Pix por ano (R$ bi)"
-            )
-            fig_sp.update_layout(showlegend=False, xaxis={"dtick": 1})
-            st.plotly_chart(fig_sp, width="stretch", config={"displayModeBar": False})
-
-        if growth.regional_deltas:
-            st.markdown(
-                f'<div class="re-hero-label" style="margin-top:0.3rem;">'
-                f"Quanto aumentou por região ({growth.base_year} → {growth.target_year})</div>",
-                unsafe_allow_html=True,
-            )
-            reg_cards = ['<div class="re-card-subtle">']
-            for r in growth.regional_deltas:
-                sign = "+" if r.delta_brl >= 0 else "−"
-                reg_cards.append(
-                    f'<div style="display:flex;justify-content:space-between;font-size:0.78rem;'
-                    f'padding:0.15rem 0;">'
-                    f'<span style="color:#D6D4CF;">{html.escape(r.region)}</span>'
-                    f'<span class="tn" style="color:#E05A47;font-weight:600;">'
-                    f'{sign}{html.escape(format_brl(abs(r.delta_brl), compact=True))}</span>'
-                    f"</div>"
+    with flt_yr:
+        if available_years:
+            yr_options = [
+                "Todos os anos (2020–2025)",
+                *[str(y) for y in sorted(available_years, reverse=True)],
+            ]
+            if st.session_state.get("_synced_yr_dropdown", "__unset__") != selected_year:
+                st.session_state["fiscal_year_select"] = (
+                    str(selected_year) if selected_year in available_years else yr_options[0]
                 )
-            reg_cards.append("</div>")
-            st.markdown("".join(reg_cards), unsafe_allow_html=True)
-
-        st.markdown(
-            '<div class="re-hero-label" style="margin-top:0.35rem;">'
-            "Estados onde o Pix mais cresceu</div>",
-            unsafe_allow_html=True,
-        )
-        st.markdown(render_growth_bars_html(growth.uf_growth, max_rows=10), unsafe_allow_html=True)
-
-    with center_col:
-        ctrl1, ctrl2 = st.columns([1.2, 1.5])
-        with ctrl1:
-            if selected_uf:
-                if st.button("← Brasil (27 UFs)", key="reset_to_br", width="stretch"):
-                    st.session_state["selected_uf"] = None
-                    st.session_state["selected_ibge"] = None
-                    st.rerun()
-            else:
-                st.markdown(
-                    '<div class="re-card-subtle" style="padding:0.42rem 0.7rem;">'
-                    '<span style="font-size:0.8rem;color:#3DD68C;font-weight:600;">'
-                    "Mapa do Brasil · 27 UFs</span></div>",
-                    unsafe_allow_html=True,
-                )
-        with ctrl2:
-            uf_options = ["Brasil (Todos os estados)", *sorted(UF_SIGLA_TO_CODE.keys())]
-            if st.session_state.get("_synced_uf_dropdown", "__unset__") != selected_uf:
-                st.session_state["uf_dropdown_select"] = (
-                    selected_uf if selected_uf in uf_options else uf_options[0]
-                )
-                st.session_state["_synced_uf_dropdown"] = selected_uf
-            picked_uf = st.selectbox(
-                "Estado",
-                options=uf_options,
+                st.session_state["_synced_yr_dropdown"] = selected_year
+            picked_yr = st.selectbox(
+                "Recorte por ano",
+                options=yr_options,
                 label_visibility="collapsed",
-                key="uf_dropdown_select",
+                key="fiscal_year_select",
             )
-            new_uf = None if picked_uf.startswith("Brasil") else picked_uf
-            if new_uf != selected_uf:
-                st.session_state["selected_uf"] = new_uf
-                st.session_state["_synced_uf_dropdown"] = new_uf
-                st.session_state["selected_ibge"] = None
+            parsed_yr = None if picked_yr.startswith("Todos") else int(picked_yr)
+            if parsed_yr != selected_year:
+                st.session_state["selected_year"] = parsed_yr
+                st.session_state["_synced_yr_dropdown"] = parsed_yr
                 st.rerun()
 
+    with flt_act:
+        if selected_uf:
+            if st.button("← Voltar para o Brasil", key="reset_to_br", width="stretch"):
+                st.session_state["selected_uf"] = None
+                st.session_state["selected_ibge"] = None
+                st.rerun()
+        else:
+            st.markdown(
+                '<div class="re-sub" style="text-align:right;margin:0;">'
+                "Clique em um estado no mapa para abrir suas cidades</div>",
+                unsafe_allow_html=True,
+            )
+
+    map_col, list_col = st.columns([1.55, 1.0], gap="large")
+
+    with map_col:
         layer_options = list(_MAP_LAYERS.keys())
         layer_name = st.pills(
             "O que colorir no mapa?",
@@ -572,9 +566,11 @@ def render_municipalities_tab(
             )
             geojson = _cached_br_uf_geojson(str(settings.raw_dir), str(settings.data_dir))
             st.markdown(
-                f'<div class="re-serif" style="font-size:1.08rem;margin:0.15rem 0 0.2rem 0;">'
-                f"Brasil — {html.escape(metric_label)} "
-                f'<span class="re-sub">(clique em um estado para ver suas cidades)</span></div>',
+                f'<div class="re-serif" style="font-size:1.2rem;margin:0.25rem 0 0.1rem 0;">'
+                f"Mapa do Brasil — {html.escape(metric_label)}</div>"
+                '<div class="re-sub" style="margin-bottom:0.3rem;">'
+                "Passe o mouse para ver valores ou clique em um estado para detalhar suas "
+                "cidades</div>",
                 unsafe_allow_html=True,
             )
             if uf_rows and geojson:
@@ -582,36 +578,75 @@ def render_municipalities_tab(
                 pdf["uf_code"] = pdf["uf"].map(UF_SIGLA_TO_CODE)
                 pdf["uf_name"] = pdf["uf"].map(UF_NAMES).fillna(pdf["uf"])
                 pdf = pdf.dropna(subset=["uf_code"])
+                range_col = None
+                if uf_col_key in ("amount_per_capita", "total_amount_brl") and len(pdf) >= 5:
+                    q_hi = float(pdf[uf_col_key].quantile(0.92))
+                    if q_hi > 0.0:
+                        range_col = [0.0, q_hi]
                 fig = px.choropleth(
                     pdf,
                     geojson=geojson,
                     locations="uf_code",
                     featureidkey="properties.codarea",
                     color=uf_col_key,
+                    range_color=range_col,
                     hover_name="uf_name",
                     hover_data={
                         "uf_code": False,
                         "uf": True,
+                        "amount_per_capita": ":,.1f",
                         "total_amount_brl": ":,.0f",
                         "outliers_count": True,
-                        "mean_atypicality_score": ":.1f",
                     },
                     color_continuous_scale=color_scale,
                     labels={
                         uf_col_key: metric_label,
                         "uf": "Estado",
+                        "amount_per_capita": "R$ por morador",
                         "total_amount_brl": "Total (R$)",
                         "outliers_count": "Casos fora da curva",
-                        "mean_atypicality_score": "Desvio médio (0–100)",
                     },
                 )
+                fig.add_trace(
+                    go.Scattergeo(
+                        lat=[UF_CENTROIDS[u][0] for u in sorted(UF_CENTROIDS)],
+                        lon=[UF_CENTROIDS[u][1] for u in sorted(UF_CENTROIDS)],
+                        text=sorted(UF_CENTROIDS),
+                        mode="text",
+                        textfont={"color": "#FAFAF9", "size": 10},
+                        hoverinfo="skip",
+                        showlegend=False,
+                    )
+                )
                 fig.update_geos(
-                    fitbounds="locations",
+                    projection_type="mercator",
+                    lataxis_range=[-34.5, 6.2],
+                    lonaxis_range=[-74.8, -34.0],
                     visible=False,
                     bgcolor="rgba(0,0,0,0)",
                 )
-                fig.update_traces(marker_line_color="rgba(250,250,249,0.28)", marker_line_width=0.7)
-                apply_cockpit_plotly_layout(fig, height=475, title=None)
+                fig.update_traces(
+                    marker_line_color="rgba(255,255,255,0.42)",
+                    marker_line_width=0.9,
+                    selector={"type": "choropleth"},
+                )
+                apply_cockpit_plotly_layout(fig, height=485, title=None)
+                fig.update_layout(
+                    margin={"l": 0, "r": 0, "t": 6, "b": 48},
+                    coloraxis_colorbar={
+                        "orientation": "h",
+                        "y": -0.04,
+                        "x": 0.5,
+                        "xanchor": "center",
+                        "len": 0.78,
+                        "thickness": 10,
+                        "title": {
+                            "text": metric_label,
+                            "side": "top",
+                            "font": {"size": 11, "color": "#D6D4CF"},
+                        },
+                    },
+                )
                 event = st.plotly_chart(
                     fig,
                     key="br_uf_choropleth",
@@ -630,7 +665,7 @@ def render_municipalities_tab(
             elif uf_rows:
                 pdf = pl.DataFrame(uf_rows).to_pandas().head(15)
                 fig = px.bar(pdf, x="uf", y=uf_col_key, color="region")
-                apply_cockpit_plotly_layout(fig, height=475, title=None)
+                apply_cockpit_plotly_layout(fig, height=520, title=None)
                 st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
             else:
                 st.info("Sem dados municipais carregados no banco DuckDB.")
@@ -644,20 +679,28 @@ def render_municipalities_tab(
             geojson = _cached_uf_muni_geojson(selected_uf, str(settings.data_dir))
             uf_full = UF_NAMES.get(selected_uf, selected_uf)
             st.markdown(
-                f'<div class="re-serif" style="font-size:1.08rem;margin:0.15rem 0 0.2rem 0;">'
+                f'<div class="re-serif" style="font-size:1.2rem;margin:0.25rem 0 0.1rem 0;">'
                 f"{html.escape(uf_full)} ({html.escape(selected_uf)}) — "
-                f"{html.escape(metric_label)} "
-                f'<span class="re-sub">(clique em uma cidade para abrir o dossiê)</span></div>',
+                f"{html.escape(metric_label)}</div>"
+                '<div class="re-sub" style="margin-bottom:0.3rem;">'
+                "Clique em qualquer município no mapa para abrir o dossiê completo"
+                "</div>",
                 unsafe_allow_html=True,
             )
             if muni_rows and geojson:
                 pdf = pl.DataFrame(muni_rows).to_pandas()
+                muni_range = None
+                if muni_col_key in ("amount_per_capita", "amount_brl") and len(pdf) >= 10:
+                    q_hi = float(pdf[muni_col_key].quantile(0.95))
+                    if q_hi > 0.0:
+                        muni_range = [0.0, q_hi]
                 fig = px.choropleth(
                     pdf,
                     geojson=geojson,
                     locations="ibge_code",
                     featureidkey="properties.codarea",
                     color=muni_col_key,
+                    range_color=muni_range,
                     hover_name="municipality_name",
                     hover_data={
                         "ibge_code": False,
@@ -674,12 +717,29 @@ def render_municipalities_tab(
                     },
                 )
                 fig.update_geos(
+                    projection_type="mercator",
                     fitbounds="locations",
                     visible=False,
                     bgcolor="rgba(0,0,0,0)",
                 )
-                fig.update_traces(marker_line_color="rgba(250,250,249,0.22)", marker_line_width=0.5)
-                apply_cockpit_plotly_layout(fig, height=475, title=None)
+                fig.update_traces(marker_line_color="rgba(255,255,255,0.26)", marker_line_width=0.6)
+                apply_cockpit_plotly_layout(fig, height=485, title=None)
+                fig.update_layout(
+                    margin={"l": 0, "r": 0, "t": 6, "b": 48},
+                    coloraxis_colorbar={
+                        "orientation": "h",
+                        "y": -0.04,
+                        "x": 0.5,
+                        "xanchor": "center",
+                        "len": 0.78,
+                        "thickness": 10,
+                        "title": {
+                            "text": metric_label,
+                            "side": "top",
+                            "font": {"size": 11, "color": "#D6D4CF"},
+                        },
+                    },
+                )
                 event = st.plotly_chart(
                     fig,
                     key=f"muni_choropleth_{selected_uf}",
@@ -695,46 +755,43 @@ def render_municipalities_tab(
             elif muni_rows:
                 pdf = pl.DataFrame(muni_rows).to_pandas().head(20)
                 fig = px.bar(pdf, x=muni_col_key, y="municipality_name", orientation="h")
-                apply_cockpit_plotly_layout(fig, height=475, title=None)
+                apply_cockpit_plotly_layout(fig, height=520, title=None)
                 st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
-        if available_years:
-            slider_options = [
-                "Todos os anos (2020–2025)",
-                *[str(y) for y in sorted(available_years)],
-            ]
-            cur_val = str(selected_year) if selected_year in available_years else slider_options[0]
-            picked_yr = st.select_slider(
-                "Filtrar por ano (2020 a 2025)",
-                options=slider_options,
-                value=cur_val,
-                key="fiscal_year_scrubber",
-            )
-            parsed_yr = None if picked_yr.startswith("Todos") else int(picked_yr)
-            if parsed_yr != selected_year:
-                st.session_state["selected_year"] = parsed_yr
-                st.rerun()
-
-    with right_col, st.container(height=690):
-        if selected_ibge:
-            _render_municipality_dossier_panel(settings, selected_ibge)
-        else:
-            title_scope = selected_uf or "Brasil"
-            st.markdown(
-                f'<div class="re-serif" style="font-size:1.2rem;">'
-                f"Cidades que mais chamam atenção · {html.escape(title_scope)}</div>"
-                '<div class="re-sub">'
-                "Comparando apenas cidades do mesmo porte populacional no mesmo ano</div>",
-                unsafe_allow_html=True,
-            )
+    with list_col:
+        title_scope = UF_NAMES.get(selected_uf, selected_uf) if selected_uf else "Brasil"
+        st.markdown(
+            f'<div class="re-serif" style="font-size:1.25rem;">'
+            f"Destaques em {html.escape(title_scope)}</div>"
+            '<div class="re-sub" style="margin-bottom:0.45rem;">'
+            "Clique em Abrir para ver em que a cidade disse gastar e quem enviou a verba</div>",
+            unsafe_allow_html=True,
+        )
+        list_mode = st.pills(
+            "Lista de destaques",
+            options=["Fora da curva", "Emendas com 0 votos"],
+            default="Fora da curva",
+            label_visibility="collapsed",
+            key="right_panel_mode",
+        )
+        if not list_mode or list_mode == "Fora da curva":
             top_df = get_top_atypical_municipalities(
                 settings,
                 fiscal_year=selected_year,
                 uf=selected_uf,
-                limit=8,
+                limit=18,
             )
             if not top_df.is_empty():
-                for idx, row in enumerate(top_df.iter_rows(named=True)):
+                unique_rows: list[dict[str, Any]] = []
+                seen_ibge: set[str] = set()
+                for row in top_df.iter_rows(named=True):
+                    code = str(row["ibge_code"])
+                    if code not in seen_ibge:
+                        seen_ibge.add(code)
+                        unique_rows.append(row)
+                    if len(unique_rows) >= 6:
+                        break
+                for idx, row in enumerate(unique_rows):
                     status_label, badge_cls = classify_atypicality_label(
                         float(row["atypicality_score"]),
                         bool(row["is_statistical_outlier"]),
@@ -744,19 +801,20 @@ def render_municipalities_tab(
                         row.get("stratum_median"),
                     )
                     peer_txt = format_peer_multiple(peer_ratio)
-                    c_info, c_btn = st.columns([2.55, 1.45])
+                    src_tag = "Pix" if row["source_system"] == "transferegov_pix" else "CGU"
+                    c_info, c_btn = st.columns([3.0, 1.05], vertical_alignment="center")
                     with c_info:
                         st.markdown(
-                            f'<div class="re-card-subtle">'
+                            f'<div class="re-city-card">'
                             f'<div style="display:flex;justify-content:space-between;'
-                            f'align-items:center;gap:0.35rem;flex-wrap:wrap;">'
-                            f'<b style="font-size:0.84rem;">'
+                            f'align-items:center;gap:0.4rem;flex-wrap:wrap;">'
+                            f'<b style="font-size:0.88rem;color:#FAFAF9;">'
                             f'{html.escape(str(row["municipality_name"]))} ({row["uf"]})</b>'
                             f'<span class="re-badge {badge_cls}">'
                             f"{html.escape(status_label)}</span></div>"
-                            '<div class="tn" style="font-size:0.74rem;color:#A6A39C;'
-                            'margin-top:0.18rem;">'
-                            f'{row["fiscal_year"]} · '
+                            '<div class="tn" style="font-size:0.78rem;color:#A6A39C;'
+                            'margin-top:0.28rem;">'
+                            f'{row["fiscal_year"]} ({src_tag}) · '
                             f'{html.escape(format_brl(row["amount_brl"], compact=True))} · '
                             f"{html.escape(peer_txt)}</div></div>",
                             unsafe_allow_html=True,
@@ -772,36 +830,109 @@ def render_municipalities_tab(
                             st.rerun()
             else:
                 st.info("Nenhuma cidade pontuada para os filtros selecionados.")
-
-            st.markdown(
-                '<div class="re-hero-label" style="margin-top:0.55rem;">'
-                "Dinheiro onde o parlamentar teve 0 votos</div>"
-                '<div class="re-sub" style="margin-bottom:0.25rem;">'
-                "Parlamentar identificado no TSE sem nenhum voto registrado na cidade</div>",
-                unsafe_allow_html=True,
-            )
+        else:
             disc_df = get_top_electoral_disconnect(
                 settings,
                 fiscal_year=selected_year,
                 uf=selected_uf,
                 zero_vote_only=True,
-                limit=5,
+                limit=6,
             )
             if not disc_df.is_empty():
-                for r in disc_df.iter_rows(named=True):
-                    st.markdown(
-                        f'<div style="font-size:0.76rem;padding:0.25rem 0;'
-                        f'border-bottom:1px solid rgba(250,250,249,0.06);">'
-                        f'<b>{html.escape(str(r["author_name_norm"]))}</b> → '
-                        f'{html.escape(str(r["municipality_name"]))} ({r["uf"]})<br>'
-                        f'<span class="tn" style="color:#A6A39C;">'
-                        f'{r["fiscal_year"]} · '
-                        f'{html.escape(format_brl(r["amount_brl"], compact=True))} · '
-                        f"0 votos nesta cidade</span></div>",
-                        unsafe_allow_html=True,
-                    )
+                for idx, r in enumerate(disc_df.iter_rows(named=True)):
+                    c_info, c_btn = st.columns([3.0, 1.05], vertical_alignment="center")
+                    with c_info:
+                        st.markdown(
+                            f'<div class="re-city-card">'
+                            f'<div style="display:flex;justify-content:space-between;'
+                            f'align-items:center;gap:0.4rem;flex-wrap:wrap;">'
+                            f'<b style="font-size:0.86rem;color:#FAFAF9;">'
+                            f'{html.escape(str(r["author_name_norm"]))}</b>'
+                            f'<span class="re-badge re-badge-risk">0 votos no TSE</span></div>'
+                            '<div class="tn" style="font-size:0.78rem;color:#A6A39C;'
+                            'margin-top:0.28rem;">'
+                            f'→ {html.escape(str(r["municipality_name"]))} ({r["uf"]}) · '
+                            f'{r["fiscal_year"]} · '
+                            f'{html.escape(format_brl(r["amount_brl"], compact=True))}</div></div>',
+                            unsafe_allow_html=True,
+                        )
+                    with c_btn:
+                        if st.button(
+                            "Abrir",
+                            key=f"open_zv_{idx}_{r['ibge_code']}_{r['fiscal_year']}",
+                            width="stretch",
+                        ):
+                            st.session_state["selected_ibge"] = str(r["ibge_code"])
+                            st.session_state["selected_uf"] = str(r["uf"])
+                            st.rerun()
             else:
                 st.caption("Nenhum repasse com 0 votos encontrado neste recorte.")
+
+    st.markdown('<hr class="re-divider">', unsafe_allow_html=True)
+
+    pix_txt = html.escape(format_brl(resolved_findings.pix_total_brl, compact=True))
+    cgu_txt = html.escape(format_brl(resolved_findings.cgu_total_brl, compact=True))
+    st.markdown(
+        '<div class="re-section-header">'
+        '<div class="re-section-title">Como as Emendas Pix explodiram desde 2020</div>'
+        '<div class="re-section-sub">'
+        "Repasses diretos às prefeituras sem convênio prévio por ano, região e estado · "
+        f'<span class="tn">No recorte: Pix <b>{pix_txt}</b> · CGU <b>{cgu_txt}</b></span>'
+        "</div></div>",
+        unsafe_allow_html=True,
+    )
+
+    sec2_left, sec2_right = st.columns([1.25, 1.0], gap="large")
+    with sec2_left:
+        if growth.yearly_series:
+            y_df = pl.DataFrame([pt.model_dump() for pt in growth.yearly_series]).to_pandas()
+            y_df["brl_bi"] = y_df["total_brl"] / 1e9
+            y_df["bar_label"] = y_df["total_brl"].apply(lambda v: format_brl(v, compact=True))
+            fig_bar = px.bar(
+                y_df,
+                x="fiscal_year",
+                y="brl_bi",
+                text="bar_label",
+                color_discrete_sequence=["#E05A47"],
+                labels={"fiscal_year": "", "brl_bi": "R$ bilhões"},
+            )
+            fig_bar.update_traces(textposition="outside", textfont={"color": "#FAFAF9", "size": 11})
+            apply_cockpit_plotly_layout(fig_bar, height=320, title="Emendas Pix por ano (Brasil)")
+            fig_bar.update_layout(
+                showlegend=False,
+                xaxis={"dtick": 1},
+                yaxis={"range": [0, max(y_df["brl_bi"].max() * 1.18, 1.0)]},
+                margin={"l": 44, "r": 12, "t": 40, "b": 28},
+            )
+            st.plotly_chart(fig_bar, width="stretch", config={"displayModeBar": False})
+
+    with sec2_right:
+        if growth.regional_deltas:
+            st.markdown(
+                f'<div class="re-hero-label" style="margin-bottom:0.35rem;">'
+                f"Quanto aumentou por região ({growth.base_year} → {growth.target_year})</div>",
+                unsafe_allow_html=True,
+            )
+            reg_cards = ['<div class="re-card-subtle">']
+            for r in growth.regional_deltas:
+                sign = "+" if r.delta_brl >= 0 else "−"
+                reg_cards.append(
+                    f'<div style="display:flex;justify-content:space-between;font-size:0.84rem;'
+                    f'padding:0.2rem 0;">'
+                    f'<span style="color:#D6D4CF;">{html.escape(r.region)}</span>'
+                    f'<span class="tn" style="color:#E05A47;font-weight:600;">'
+                    f'{sign}{html.escape(format_brl(abs(r.delta_brl), compact=True))}</span>'
+                    f"</div>"
+                )
+            reg_cards.append("</div>")
+            st.markdown("".join(reg_cards), unsafe_allow_html=True)
+
+        st.markdown(
+            '<div class="re-hero-label" style="margin:0.7rem 0 0.25rem 0;">'
+            "Estados onde o Pix mais cresceu</div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown(render_growth_bars_html(growth.uf_growth, max_rows=8), unsafe_allow_html=True)
 
     with st.expander("Como funciona essa análise? (Metodologia em 3 passos)", expanded=False):
         st.markdown(
@@ -946,6 +1077,8 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                 "Sem vínculo encontrado": "#60A5FA",
             },
             log_x=True,
+            size_max=22,
+            opacity=0.85,
             labels={
                 "total_received_brl": "Total recebido de emendas (R$, esc. log)",
                 "distinct_parliamentarians": "Parlamentares distintos",
@@ -956,7 +1089,11 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
             },
         )
         st.markdown("**Quanto receberam vs. Quantos parlamentares enviaram verba**")
-        apply_cockpit_plotly_layout(fig, height=345, title=None)
+        apply_cockpit_plotly_layout(fig, height=360, title=None)
+        fig.update_xaxes(
+            tickvals=[1e7, 3e7, 1e8, 3e8, 1e9],
+            ticktext=["R$ 10 mi", "R$ 30 mi", "R$ 100 mi", "R$ 300 mi", "R$ 1 bi"],
+        )
         fig.update_layout(
             legend={
                 "orientation": "h",
@@ -965,7 +1102,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                 "x": 0.0,
                 "title_text": "",
             },
-            margin={"t": 34, "b": 18, "l": 12, "r": 12},
+            margin={"t": 34, "b": 24, "l": 18, "r": 12},
         )
         event = st.plotly_chart(
             fig,
@@ -986,7 +1123,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                     st.rerun()
 
         st.markdown("**Principais empresas da amostra (clique para abrir detalhes)**")
-        with st.container(height=280):
+        with st.container(height=420):
             for idx, sup in enumerate(filtered[:25]):
                 matches_cnt = sup.direct_campaign_matches + sup.qsa_campaign_matches
                 if matches_cnt > 0:
@@ -996,17 +1133,17 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                     )
                 else:
                     badge_html = '<span class="re-badge re-badge-pass">Sem vínculo TSE</span>'
-                c1, c2 = st.columns([2.65, 1.35])
+                c1, c2 = st.columns([3.0, 1.0], vertical_alignment="center")
                 with c1:
                     st.markdown(
-                        f'<div class="re-card-subtle">'
+                        f'<div class="re-city-card">'
                         f'<div style="display:flex;justify-content:space-between;'
                         f'align-items:center;gap:0.35rem;flex-wrap:wrap;">'
-                        f'<b style="font-size:0.83rem;">'
+                        f'<b style="font-size:0.84rem;">'
                         f'{html.escape(sup.razao_social or sup.cnpj)}</b>'
                         f"{badge_html}</div>"
-                        '<div class="tn" style="font-size:0.74rem;color:#A6A39C;'
-                        'margin-top:0.2rem;">'
+                        '<div class="tn" style="font-size:0.75rem;color:#A6A39C;'
+                        'margin-top:0.22rem;">'
                         f"{html.escape(sup.uf or '—')} · "
                         f"{html.escape(format_brl(sup.total_received_brl, compact=True))} · "
                         f"{sup.distinct_parliamentarians} parlamentar(es) · "
@@ -1023,7 +1160,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                         st.session_state["selected_cnpj"] = sup.cnpj
                         st.rerun()
 
-    with right_col, st.container(height=680):
+    with right_col:
         has_sel = any(s.cnpj == selected_cnpj for s in filtered)
         active_cnpj = selected_cnpj if (selected_cnpj and has_sel) else filtered[0].cnpj
         dossier = get_supplier_dossier(settings, active_cnpj)
@@ -1088,11 +1225,22 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                     "UF": m.candidate_uf or "—",
                     "Papel": translate_campaign_role(m.link_role),
                     "Valor": format_brl(m.campaign_amount_brl, compact=True),
-                    "Confiança": f"{m.match_confidence * 100:.0f}%",
+                    "Conf.": f"{m.match_confidence * 100:.0f}%",
                 }
                 for m in dossier.campaign_matches[:12]
             ]
-            st.dataframe(match_rows, width="stretch", hide_index=True)
+            st.dataframe(
+                match_rows,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Candidato": st.column_config.TextColumn(width="small"),
+                    "UF": st.column_config.TextColumn(width="small"),
+                    "Papel": st.column_config.TextColumn(width="small"),
+                    "Valor": st.column_config.TextColumn(width="small"),
+                    "Conf.": st.column_config.TextColumn(width="small"),
+                },
+            )
         else:
             st.caption("Nenhum vínculo direto ou via sócios encontrado no TSE em 2022.")
 
@@ -1106,7 +1254,16 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                 }
                 for c in dossier.cnaes
             ]
-            st.dataframe(cnae_rows, width="stretch", hide_index=True)
+            st.dataframe(
+                cnae_rows,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Tipo": st.column_config.TextColumn(width="small"),
+                    "Código": st.column_config.TextColumn(width="small"),
+                    "Atividade": st.column_config.TextColumn(width="large"),
+                },
+            )
 
         cnae_lbl, cnae_cls = classify_cnae_alignment(dossier.max_cnae_similarity)
         with st.expander("Como calculamos a rede? (Detalhes técnicos)", expanded=False):
@@ -1267,9 +1424,10 @@ def render_causal_tab(settings: Settings) -> None:
             )
             apply_cockpit_plotly_layout(
                 fig_es,
-                height=320,
+                height=340,
                 title=f"Evolução antes e depois do Pix — {_OUTCOME_LABELS.get(sel_out, sel_out)}",
             )
+            fig_es.update_layout(margin={"l": 56, "r": 16, "t": 44, "b": 44})
             fig_es.update_xaxes(title="Anos em relação ao início dos repasses", dtick=1)
             fig_es.update_yaxes(title="Diferença vs. cidades parecidas")
             st.plotly_chart(fig_es, width="stretch", config={"displayModeBar": False})
@@ -1676,7 +1834,19 @@ def render_quality_tab(settings: Settings, dq_report: DataQualityReport) -> None
         }
         for c in filtered
     ]
-    st.dataframe(rows, width="stretch", hide_index=True)
+    st.dataframe(
+        rows,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Etapa": st.column_config.TextColumn(width="medium"),
+            "Controle": st.column_config.TextColumn(width="medium"),
+            "Status": st.column_config.TextColumn(width="small"),
+            "Valor medido": st.column_config.NumberColumn(width="small"),
+            "Regra esperada": st.column_config.TextColumn(width="small"),
+            "Detalhes": st.column_config.TextColumn(width="large"),
+        },
+    )
 
     with st.expander("Limitações conhecidas e transparência metodológica", expanded=True):
         st.markdown(

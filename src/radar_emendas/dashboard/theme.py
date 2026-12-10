@@ -40,9 +40,9 @@ header[data-testid="stHeader"],
 }
 
 .block-container {
-  padding-top: 1.35rem !important;
-  padding-bottom: 1.5rem !important;
-  max-width: 1480px;
+  padding-top: 1.4rem !important;
+  padding-bottom: 2.0rem !important;
+  max-width: 1380px;
 }
 
 .re-brand {
@@ -338,6 +338,38 @@ header[data-testid="stHeader"],
   line-height: 1.3;
 }
 
+.re-section-header {
+  margin: 1.25rem 0 0.7rem 0;
+}
+
+.re-section-title {
+  font-family: 'Faustina', Georgia, serif;
+  font-size: 1.45rem;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.2;
+}
+
+.re-section-sub {
+  font-size: 0.85rem;
+  color: var(--fg-3);
+  margin-top: 0.2rem;
+}
+
+.re-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.35rem 0 1.0rem 0;
+}
+
+.re-city-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.78rem 0.95rem;
+  margin-bottom: 0.55rem;
+}
+
 .re-footer {
   border-top: 1px solid var(--border);
   margin-top: 1.4rem;
@@ -520,7 +552,8 @@ def render_findings_grid_html(findings: HeadlineFindings) -> str:
     else:
         card3_sub = "Nenhum repasse com 0 votos identificado neste recorte"
 
-    card4_val = f"{format_int(findings.outlier_municipalities_count)} cidades"
+    cnt_out = findings.outlier_municipalities_count
+    card4_val = f"{format_int(cnt_out)} {'cidade' if cnt_out == 1 else 'cidades'}"
     if findings.outlier_municipalities_count > 0:
         card4_sub = (
             f"{format_brl(findings.outlier_total_brl, compact=True)} "

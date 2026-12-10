@@ -179,4 +179,4 @@ def test_tabs_2_3_4_plain_language_helpers() -> None:
     assert summary["badge_cls"] == "re-badge-warn"
     c_head, c_sub = build_causal_headline([es_row])
     assert "não melhoraram mais no IDEB" in c_head
-    assert "5513" in c_sub
+    assert "5.513" in c_sub

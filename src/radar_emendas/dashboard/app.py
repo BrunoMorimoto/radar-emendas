@@ -13,7 +13,7 @@ from radar_emendas.analytics import (
     search_entities,
 )
 from radar_emendas.config import Settings
-from radar_emendas.dashboard.theme import COCKPIT_CSS, render_integrity_strip
+from radar_emendas.dashboard.theme import COCKPIT_CSS
 from radar_emendas.dashboard.views import (
     render_causal_tab,
     render_municipalities_tab,
@@ -169,12 +169,7 @@ def main() -> None:
     findings = HeadlineFindings.model_validate(findings_dict)
 
     st.markdown(
-        render_integrity_strip(
-            quality_passed=dq_report.passed_count,
-            quality_total=len(dq_report.checks),
-            quality_status=dq_report.overall_status.value,
-            scope_text=f"{findings.scope_label} · {findings.year_label}",
-        ),
+        '<hr class="re-divider" style="margin:0.45rem 0 0.9rem 0;">',
         unsafe_allow_html=True,
     )
 
@@ -236,7 +231,8 @@ def main() -> None:
     st.markdown(
         '<div class="re-footer">'
         "<span>Fontes oficiais: Transferegov · CGU · IBGE · TSE · "
-        "PNCP · Receita Federal · INEP · DATASUS</span>"
+        "PNCP · Receita Federal · INEP · DATASUS · "
+        f"Base validada ({dq_report.passed_count}/{len(dq_report.checks)} checagens)</span>"
         f"<span>{html.escape(footer_note)}</span>"
         "</div>",
         unsafe_allow_html=True,
