@@ -620,7 +620,7 @@ def render_municipalities_tab(
                 )
                 fig.update_geos(
                     projection_type="mercator",
-                    lataxis_range=[-34.5, 6.2],
+                    lataxis_range=[-35.6, 6.2],
                     lonaxis_range=[-74.8, -34.0],
                     visible=False,
                     bgcolor="rgba(0,0,0,0)",
@@ -630,12 +630,13 @@ def render_municipalities_tab(
                     marker_line_width=0.9,
                     selector={"type": "choropleth"},
                 )
-                apply_cockpit_plotly_layout(fig, height=485, title=None)
+                apply_cockpit_plotly_layout(fig, height=505, title=None)
                 fig.update_layout(
-                    margin={"l": 0, "r": 0, "t": 6, "b": 48},
+                    margin={"l": 0, "r": 0, "t": 6, "b": 72},
                     coloraxis_colorbar={
                         "orientation": "h",
-                        "y": -0.04,
+                        "y": -0.02,
+                        "yanchor": "top",
                         "x": 0.5,
                         "xanchor": "center",
                         "len": 0.78,
@@ -723,12 +724,13 @@ def render_municipalities_tab(
                     bgcolor="rgba(0,0,0,0)",
                 )
                 fig.update_traces(marker_line_color="rgba(255,255,255,0.26)", marker_line_width=0.6)
-                apply_cockpit_plotly_layout(fig, height=485, title=None)
+                apply_cockpit_plotly_layout(fig, height=505, title=None)
                 fig.update_layout(
-                    margin={"l": 0, "r": 0, "t": 6, "b": 48},
+                    margin={"l": 0, "r": 0, "t": 6, "b": 72},
                     coloraxis_colorbar={
                         "orientation": "h",
-                        "y": -0.04,
+                        "y": -0.02,
+                        "yanchor": "top",
                         "x": 0.5,
                         "xanchor": "center",
                         "len": 0.78,
@@ -897,14 +899,53 @@ def render_municipalities_tab(
                 labels={"fiscal_year": "", "brl_bi": "R$ bilhões"},
             )
             fig_bar.update_traces(textposition="outside", textfont={"color": "#FAFAF9", "size": 11})
-            apply_cockpit_plotly_layout(fig_bar, height=320, title="Emendas Pix por ano (Brasil)")
+            apply_cockpit_plotly_layout(fig_bar, height=295, title="Emendas Pix por ano (Brasil)")
             fig_bar.update_layout(
                 showlegend=False,
                 xaxis={"dtick": 1},
                 yaxis={"range": [0, max(y_df["brl_bi"].max() * 1.18, 1.0)]},
-                margin={"l": 44, "r": 12, "t": 40, "b": 28},
+                margin={"l": 44, "r": 12, "t": 38, "b": 24},
             )
             st.plotly_chart(fig_bar, width="stretch", config={"displayModeBar": False})
+
+            first_pt = growth.yearly_series[0]
+            last_pt = growth.yearly_series[-1]
+            peak_pt = max(growth.yearly_series, key=lambda pt: pt.municipalities_count)
+            first_avg = first_pt.total_brl / max(first_pt.municipalities_count, 1)
+            last_avg = last_pt.total_brl / max(last_pt.municipalities_count, 1)
+            peak_pct_br = min(100.0, 100.0 * peak_pt.municipalities_count / 5571.0)
+            peak_pct_str = f"{peak_pct_br:.1f}%".replace(".", ",")
+            pix_cards = "".join(
+                f'<div class="re-finding-card" style="border-top:2px solid {accent};">'
+                f'<div class="re-finding-label">{html.escape(lbl)}</div>'
+                f'<div class="re-finding-value" style="font-size:1.22rem;color:{accent};">'
+                f"{html.escape(val)}</div>"
+                f'<div class="re-finding-sub">{html.escape(sub)}</div></div>'
+                for lbl, val, sub, accent in (
+                    (
+                        f"Alcance em {first_pt.fiscal_year}",
+                        f"{format_int(first_pt.municipalities_count)} cidades",
+                        f"média {format_brl(first_avg, compact=True)}/cidade",
+                        "#60A5FA",
+                    ),
+                    (
+                        f"Pico em {peak_pt.fiscal_year}",
+                        f"{format_int(peak_pt.municipalities_count)} cidades",
+                        f"{peak_pct_str} dos municípios do país",
+                        "#3DD68C",
+                    ),
+                    (
+                        f"Média em {last_pt.fiscal_year}",
+                        format_brl(last_avg, compact=True),
+                        f"por cidade ({format_int(last_pt.municipalities_count)} atendidas)",
+                        "#E05A47",
+                    ),
+                )
+            )
+            st.markdown(
+                f'<div class="re-findings-grid-3" style="margin-top:0.35rem;">{pix_cards}</div>',
+                unsafe_allow_html=True,
+            )
 
     with sec2_right:
         if growth.regional_deltas:
