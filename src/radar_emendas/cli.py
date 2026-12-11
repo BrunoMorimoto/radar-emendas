@@ -19,20 +19,24 @@ from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
 from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
 from radar_emendas.features.pipeline_wave3 import run_wave3_graph_pipeline
 from radar_emendas.features.pipeline_wave4 import run_wave4_causal_pipeline
+from radar_emendas.features.pipeline_wave5 import run_wave5_investigation_pipeline
 from radar_emendas.ingestion import (
     CGUConnector,
     IBGEConnector,
     IngestionArtifact,
     LegislatureConnector,
+    OSINTMediaConnector,
     OutcomesConnector,
     PNCPConnector,
     RFBCNPJConnector,
+    SanctionsConnector,
     TransferegovConnector,
     TransferegovWorkplansConnector,
     TSECampaignConnector,
     TSEConnector,
     record_ingestion_artifacts,
 )
+from radar_emendas.ingestion.osint import select_priority_osint_targets
 from radar_emendas.logging_config import configure_logging
 from radar_emendas.prescriptive.optimizer import AuditOptimizationConstraints
 from radar_emendas.processing.database import DuckDBManager
@@ -57,11 +61,13 @@ WAVE1_SOURCES: tuple[str, ...] = ("ibge", "legislature", "transferegov", "cgu", 
 WAVE2_SOURCES: tuple[str, ...] = ("transferegov_workplans", "pncp")
 WAVE3_SOURCES: tuple[str, ...] = ("rfb", "tse_campaign")
 WAVE4_SOURCES: tuple[str, ...] = ("outcomes",)
+WAVE5_SOURCES: tuple[str, ...] = ("sanctions", "osint")
 VALID_SOURCES: tuple[str, ...] = (
     *WAVE1_SOURCES,
     *WAVE2_SOURCES,
     *WAVE3_SOURCES,
     *WAVE4_SOURCES,
+    *WAVE5_SOURCES,
 )
 
 
@@ -284,6 +290,8 @@ def ingest(
         requested = list(WAVE3_SOURCES)
     elif source_arg == "wave4":
         requested = list(WAVE4_SOURCES)
+    elif source_arg == "wave5":
+        requested = list(WAVE5_SOURCES)
     else:
         requested = [s.strip().lower() for s in source.split(",") if s.strip()]
     unknown = [s for s in requested if s not in VALID_SOURCES]
@@ -371,6 +379,20 @@ def ingest(
         artifacts.extend(
             OutcomesConnector(
                 timeout_seconds=max(settings.http_timeout_seconds, 60.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "sanctions" in requested:
+        artifacts.extend(
+            SanctionsConnector(
+                timeout_seconds=max(settings.http_timeout_seconds, 120.0),
+            ).fetch(settings.raw_dir, force=force)
+        )
+    if "osint" in requested:
+        targets = select_priority_osint_targets(settings)
+        artifacts.extend(
+            OSINTMediaConnector(
+                targets=targets,
+                timeout_seconds=min(settings.http_timeout_seconds, 20.0),
             ).fetch(settings.raw_dir, force=force)
         )
 
@@ -484,6 +506,15 @@ def build_wave4() -> None:
             ensure_ascii=False,
         )
     )
+
+
+@app.command("build-wave5")
+def build_wave5() -> None:
+    """Run Wave 5A Sanctions, RFB/QSA Red Flags, and Municipal Efficiency Matrix pipeline."""
+    settings = Settings()
+    configure_logging(settings.log_level)
+    result = run_wave5_investigation_pipeline(settings)
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
 
 
 @app.command("optimize-audit")

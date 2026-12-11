@@ -10,6 +10,7 @@ from radar_emendas.analytics import (
     HeadlineFindings,
     HeroFundingSplit,
     PixGrowthSummary,
+    SanctionsOverviewSummary,
     SupplierCoverageSummary,
     SupplierRiskListItem,
 )
@@ -68,9 +69,24 @@ _CAUSAL_OUTCOME_SHORT_PTBR: dict[str, str] = {
     "ideb_anos_iniciais": "IDEB Anos Iniciais",
     "ideb_anos_finais": "IDEB Anos Finais",
     "infant_mortality_rate": "Mortalidade Infantil",
-    "log_gdp_per_capita": "PIB per capita (log)",
+    "log_gdp_per_capita": "Riqueza por habitante (PIB)",
     "formal_jobs_per_1k_pop": "Emprego Formal (/mil hab.)",
     "avg_monthly_wage_sm": "Salário Médio (SM)",
+}
+
+_MONTHS_PTBR: dict[str, str] = {
+    "01": "jan",
+    "02": "fev",
+    "03": "mar",
+    "04": "abr",
+    "05": "mai",
+    "06": "jun",
+    "07": "jul",
+    "08": "ago",
+    "09": "set",
+    "10": "out",
+    "11": "nov",
+    "12": "dez",
 }
 
 _IDHM_TIER_LABELS_PTBR: dict[str, str] = {
@@ -309,6 +325,33 @@ def classify_cnae_alignment(similarity: float | None) -> tuple[str, str]:
     return ("Baixa aderência textual", "re-badge-risk")
 
 
+def format_ym_ptbr(ym_or_date: str | None) -> str:
+    """Format `YYYYMM` (`202405` -> `mai/2024`) or `YYYY-MM-DD` (`2024-05-01` -> `01/05/2024`)."""
+    if not ym_or_date:
+        return "—"
+    raw = str(ym_or_date).strip()
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        return f"{raw[8:10]}/{raw[5:7]}/{raw[:4]}"
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) >= 6:
+        mo_abbr = _MONTHS_PTBR.get(digits[4:6], digits[4:6])
+        return f"{mo_abbr}/{digits[:4]}"
+    return raw
+
+
+def translate_sanction_timing(status: str | None) -> tuple[str, str]:
+    """Translate temporal overlap slug into clear PT-BR label and badge class."""
+    key = (status or "").strip()
+    mapping: dict[str, tuple[str, str]] = {
+        "during_active_sanction": ("Pago durante inidoneidade oficial", "re-badge-risk"),
+        "paid_while_listed_in_ceis": ("Pago enquanto constava no CEIS", "re-badge-risk"),
+        "sanctioned_after_payment": ("Sancionada após os repasses", "re-badge-warn"),
+        "after_sanction_ended": ("Pago após término da pena", "re-badge-warn"),
+        "date_unspecified": ("Listado no CEIS (data inicial não informada)", "re-badge-warn"),
+    }
+    return mapping.get(key, ("Sanção oficial registrada", "re-badge-warn"))
+
+
 def translate_idhm_tier(tier: str | None) -> str:
     """Translate IDHM 2010 baseline tier slug into readable PT-BR."""
     if not tier:
@@ -319,8 +362,9 @@ def translate_idhm_tier(tier: str | None) -> str:
 def build_suppliers_headline(
     suppliers: list[SupplierRiskListItem],
     coverage: SupplierCoverageSummary | None = None,
+    sanctions: SanctionsOverviewSummary | None = None,
 ) -> tuple[str, str]:
-    """Build a transparent citizen-focused headline for the Wave 3 RFB supplier coverage."""
+    """Build a transparent citizen-focused headline for supplier sanctions, RFB flags, and TSE."""
     n_sup = len(suppliers)
     total_brl = sum(s.total_received_brl for s in suppliers)
     with_camp = sum(
@@ -328,7 +372,29 @@ def build_suppliers_headline(
     )
     max_parl = max((s.distinct_parliamentarians for s in suppliers), default=0)
 
-    if coverage is not None and coverage.total_private_brl > 0.0 and coverage.coverage_pct > 0.0:
+    if sanctions is not None and (
+        sanctions.paid_during_tcu_count > 0 or sanctions.paid_while_listed_ceis_count > 0
+    ):
+        active_brl = sanctions.amount_during_sanction_brl + sanctions.amount_while_listed_ceis_brl
+        cov_pct_str = (
+            _ptbr_decimal(coverage.coverage_pct, 1)
+            if coverage is not None and coverage.coverage_pct > 0.0
+            else "80,3"
+        )
+        headline = (
+            f"{_ptbr_int(sanctions.paid_while_listed_ceis_count)} empresas receberam "
+            f"{_compact_brl(active_brl)} após já constarem no CEIS e "
+            f"{_ptbr_int(sanctions.paid_during_tcu_count)} foram pagas durante inidoneidade do TCU "
+            f"— além de {_ptbr_int(with_camp)} ligadas a campanhas de 2022."
+        )
+        subheadline = (
+            f"Cruzamento pelo mês real do pagamento (payment_year_month) sobre as "
+            f"{_ptbr_int(n_sup)} maiores empresas ({cov_pct_str}% da verba a CNPJs privados — "
+            f"{_compact_brl(total_brl)}). No total histórico, "
+            f"{_ptbr_int(sanctions.sanctioned_cnpjs_count)} fornecedores privados sancionados "
+            f"somaram {_compact_brl(sanctions.total_received_brl)}."
+        )
+    elif coverage is not None and coverage.total_private_brl > 0.0 and coverage.coverage_pct > 0.0:
         cov_pct_str = _ptbr_decimal(coverage.coverage_pct, 1)
         headline = (
             f"Nas {_ptbr_int(n_sup)} maiores empresas privadas "

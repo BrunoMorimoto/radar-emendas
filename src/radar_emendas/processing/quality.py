@@ -964,6 +964,155 @@ def _check_wave4_causal_quality(db_manager: DuckDBManager) -> list[QualityCheckR
     return checks
 
 
+def _check_wave5_investigation_quality(db_manager: DuckDBManager) -> list[QualityCheckResult]:
+    checks: list[QualityCheckResult] = []
+
+    if _table_exists(db_manager, "features", "supplier_sanctions_summary"):
+        s_cols = {
+            str(r[0])
+            for r in db_manager.query_fetchall(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'features' AND table_name = 'supplier_sanctions_summary'"
+            )
+        }
+        ceis_expr = (
+            "COALESCE(amount_while_listed_ceis_brl, 0.0)"
+            if "amount_while_listed_ceis_brl" in s_cols
+            else "0.0"
+        )
+        row = db_manager.query_fetchall(
+            f"""
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN cnpj IS NULL OR LENGTH(cnpj) != 14
+                             OR total_received_brl < 0.0
+                             OR ABS(
+                                (
+                                    COALESCE(amount_during_sanction_brl, 0.0)
+                                    + {ceis_expr}
+                                    + COALESCE(amount_before_sanction_brl, 0.0)
+                                    + COALESCE(amount_after_sanction_brl, 0.0)
+                                    + COALESCE(amount_unspecified_period_brl, 0.0)
+                                ) - total_received_brl
+                             ) > 1.0
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.supplier_sanctions_summary
+            """
+        )[0]
+        s_cnt, bad_s = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="sanctions_summary_integrity",
+                layer="features",
+                name="Integridade do cruzamento de sanções oficiais (CEIS/TCU/MTE)",
+                status=CheckStatus.PASS if bad_s == 0 else CheckStatus.FAIL,
+                metric_value=float(s_cnt),
+                threshold="0 violações de CNPJ/valor",
+                details=(
+                    f"{s_cnt} empresa(s) sancionada(s) cruzadas; "
+                    f"{bad_s} registro(s) inválidos."
+                ),
+            )
+        )
+
+    if _table_exists(db_manager, "features", "shared_partner_clusters"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN match_confidence IS NULL OR match_confidence < 0.0
+                             OR match_confidence > 1.0 OR cnpjs_count < 2
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.shared_partner_clusters
+            """
+        )[0]
+        c_cnt, bad_c = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="shared_partner_clusters_hygiene",
+                layer="features",
+                name="Higiene de confiança nos sócios compartilhados (CPF mascarado QSA)",
+                status=CheckStatus.PASS if bad_c == 0 else CheckStatus.FAIL,
+                metric_value=float(c_cnt),
+                threshold="match_confidence em [0,1] e >=2 CNPJs",
+                details=f"{c_cnt} sócio(s) em comum mapeados; {bad_c} violação(ões).",
+            )
+        )
+
+    if _table_exists(db_manager, "features", "municipality_efficiency_matrix"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN efficiency_quadrant IS NULL
+                             OR efficiency_quadrant NOT IN (
+                                'alta_conversao',
+                                'baixa_conversao_alerta',
+                                'alto_pix_estavel',
+                                'baixo_medio_pix',
+                                'sem_dados_suficientes'
+                             )
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM features.municipality_efficiency_matrix
+            """
+        )[0]
+        e_cnt, bad_e = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="efficiency_matrix_validity",
+                layer="features",
+                name="Integridade da matriz municipal de eficiência (Onda 5A)",
+                status=CheckStatus.PASS if (e_cnt > 0 and bad_e == 0) else CheckStatus.FAIL,
+                metric_value=float(e_cnt),
+                threshold="> 0 municípios e 0 quadrantes inválidos",
+                details=f"{e_cnt} municípios na matriz de eficiência; {bad_e} inválido(s).",
+            )
+        )
+
+    if _table_exists(db_manager, "marts", "fct_osint_media_mentions"):
+        row = db_manager.query_fetchall(
+            """
+            SELECT
+                COUNT(*),
+                SUM(
+                    CASE
+                        WHEN match_confidence IS NULL OR match_confidence < 0.0
+                             OR match_confidence > 1.0
+                             OR url IS NULL OR url NOT LIKE 'http%'
+                        THEN 1 ELSE 0
+                    END
+                )
+            FROM marts.fct_osint_media_mentions
+            """
+        )[0]
+        m_cnt, bad_m = int(row[0] or 0), int(row[1] or 0)
+        checks.append(
+            QualityCheckResult(
+                check_id="osint_media_mentions_integrity",
+                layer="marts",
+                name="Higiene de fontes e confiança nas menções OSINT (Onda 5B)",
+                status=CheckStatus.PASS if bad_m == 0 else CheckStatus.FAIL,
+                metric_value=float(m_cnt),
+                threshold="match_confidence em [0,1] e URL válida",
+                details=f"{m_cnt} menção(ões) verificada(s); {bad_m} inválido(s).",
+            )
+        )
+
+    return checks
+
+
 def persist_quality_report(db_manager: DuckDBManager, report: DataQualityReport) -> None:
     """Persist data quality check results into `marts.data_quality_checks`."""
     db_manager.initialize()
@@ -1032,6 +1181,7 @@ def run_data_quality_checks(settings: Settings, *, persist: bool = True) -> Data
     checks.extend(_check_wave2_nlp_quality(db_manager))
     checks.extend(_check_wave3_graph_quality(db_manager))
     checks.extend(_check_wave4_causal_quality(db_manager))
+    checks.extend(_check_wave5_investigation_quality(db_manager))
 
     passed = sum(1 for c in checks if c.status == CheckStatus.PASS)
     warned = sum(1 for c in checks if c.status == CheckStatus.WARN)

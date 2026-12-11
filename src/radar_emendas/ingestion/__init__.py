@@ -9,9 +9,11 @@ from radar_emendas.ingestion.base import (
 from radar_emendas.ingestion.cgu import CGUConnector
 from radar_emendas.ingestion.ibge import IBGEConnector
 from radar_emendas.ingestion.legislature import LegislatureConnector
+from radar_emendas.ingestion.osint import OSINTMediaConnector
 from radar_emendas.ingestion.outcomes import OutcomesConnector
 from radar_emendas.ingestion.pncp import PNCPConnector
 from radar_emendas.ingestion.rfb import RFBCNPJConnector
+from radar_emendas.ingestion.sanctions import SanctionsConnector
 from radar_emendas.ingestion.transferegov import (
     TransferegovConnector,
     TransferegovWorkplansConnector,
@@ -25,9 +27,11 @@ __all__ = [
     "IBGEConnector",
     "IngestionArtifact",
     "LegislatureConnector",
+    "OSINTMediaConnector",
     "OutcomesConnector",
     "PNCPConnector",
     "RFBCNPJConnector",
+    "SanctionsConnector",
     "TSECampaignConnector",
     "TSEConnector",
     "TransferegovConnector",

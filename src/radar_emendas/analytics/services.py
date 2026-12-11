@@ -100,8 +100,24 @@ class MunicipalityReallocationSummary(BaseModel):
     solver_status: str
 
 
+class OSINTMentionRow(BaseModel):
+    """Filtered news/control-body OSINT mention with anti-homonym confidence."""
+
+    entity_type: str
+    entity_id: str
+    entity_label: str
+    uf: str | None = None
+    title: str
+    source_name: str
+    source_domain: str | None = None
+    published_at: str | None = None
+    url: str
+    mention_category: str
+    match_confidence: float
+
+
 class MunicipalityDossier(BaseModel):
-    """Unified Wave 1-4 analytical dossier for a single Brazilian municipality."""
+    """Unified Wave 1-5 analytical dossier for a single Brazilian municipality."""
 
     ibge_code: str
     municipality_name: str
@@ -111,11 +127,16 @@ class MunicipalityDossier(BaseModel):
     population_tier: str | None = None
     idhm_2010: float | None = None
     idhm_tier: str | None = None
+    efficiency_quadrant: str | None = None
+    social_progress_z: float | None = None
+    sanctioned_suppliers_count: int = 0
+    sanctioned_amount_brl: float = 0.0
     cohorts: list[MunicipalityCohortRecord] = Field(default_factory=list)
     outcomes: list[MunicipalityOutcomePoint] = Field(default_factory=list)
     workplan_samples: list[MunicipalityWorkplanSample] = Field(default_factory=list)
     top_authors: list[MunicipalityAuthorTransfer] = Field(default_factory=list)
     reallocation: MunicipalityReallocationSummary | None = None
+    osint_mentions: list[OSINTMentionRow] = Field(default_factory=list)
     methodological_disclaimer: str = METHODOLOGICAL_DISCLAIMER
 
 
@@ -156,6 +177,16 @@ class SupplierRiskListItem(BaseModel):
     direct_campaign_matches: int = 0
     qsa_campaign_matches: int = 0
     max_cnae_similarity: float
+    red_flags_count: int = 0
+    has_official_sanction: bool = False
+    rfb_status: str | None = None
+    flag_summary_ptbr: str | None = None
+    worst_sanction_temporal_status: str | None = None
+    amount_during_sanction_brl: float = 0.0
+    amount_while_listed_ceis_brl: float = 0.0
+    rfb_status_timing: str | None = None
+    first_payment_ym: str | None = None
+    last_payment_ym: str | None = None
 
 
 class SupplierCoverageSummary(BaseModel):
@@ -189,6 +220,31 @@ class SupplierDossier(BaseModel):
     max_cnae_similarity: float | None = None
     cnaes: list[SupplierCNAEItem] = Field(default_factory=list)
     campaign_matches: list[SupplierCampaignLink] = Field(default_factory=list)
+    has_official_sanction: bool = False
+    rfb_status: str | None = None
+    rfb_status_date: str | None = None
+    rfb_status_reason: str | None = None
+    rfb_status_timing: str | None = None
+    first_payment_ym: str | None = None
+    last_payment_ym: str | None = None
+    red_flags_count: int = 0
+    flag_summary_ptbr: str | None = None
+    sanction_registries: str | None = None
+    sanction_temporal_status: str | None = None
+    sanction_start_date: str | None = None
+    sanction_first_seen_date: str | None = None
+    amount_during_sanction_brl: float = 0.0
+    amount_while_listed_ceis_brl: float = 0.0
+    has_pre_payment_shared_partner: bool = False
+    is_critical_rfb_status_flag: bool = False
+    is_capital_mismatch_flag: bool = False
+    is_young_company_flag: bool = False
+    is_shared_partner_flag: bool = False
+    is_shared_address_flag: bool = False
+    is_shared_phone_flag: bool = False
+    is_umbrella_cnae_flag: bool = False
+    is_single_parliamentarian_flag: bool = False
+    osint_mentions: list[OSINTMentionRow] = Field(default_factory=list)
     methodological_disclaimer: str = METHODOLOGICAL_DISCLAIMER
 
 
@@ -500,6 +556,32 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
                     solver_status=str(sr[4]),
                 )
 
+        eff_quad: str | None = None
+        soc_z: float | None = None
+        sanc_cnt = 0
+        sanc_brl = 0.0
+        if _has_table(settings, "features", "municipality_efficiency_matrix"):
+            eff_rows = conn.execute(
+                """
+                SELECT
+                    efficiency_quadrant,
+                    social_progress_z,
+                    sanctioned_suppliers_count,
+                    sanctioned_amount_brl
+                FROM features.municipality_efficiency_matrix
+                WHERE ibge_code = ?
+                """,
+                [code],
+            ).fetchall()
+            if eff_rows:
+                er = eff_rows[0]
+                eff_quad = str(er[0]) if er[0] is not None else None
+                soc_z = float(er[1]) if er[1] is not None else None
+                sanc_cnt = int(er[2] or 0)
+                sanc_brl = float(er[3] or 0.0)
+
+    osint_mentions = get_entity_osint_mentions(settings, "municipality", code, limit=6)
+
     return MunicipalityDossier(
         ibge_code=str(m[0]),
         municipality_name=str(m[1]),
@@ -509,11 +591,16 @@ def get_municipality_dossier(settings: Settings, ibge_code: str) -> Municipality
         population_tier=str(m[5]) if m[5] is not None else None,
         idhm_2010=idhm_val,
         idhm_tier=idhm_tier_val,
+        efficiency_quadrant=eff_quad,
+        social_progress_z=soc_z,
+        sanctioned_suppliers_count=sanc_cnt,
+        sanctioned_amount_brl=sanc_brl,
         cohorts=cohorts,
         outcomes=outcomes,
         workplan_samples=workplan_samples,
         top_authors=top_authors,
         reallocation=reallocation,
+        osint_mentions=osint_mentions,
     )
 
 
@@ -616,8 +703,89 @@ def list_top_network_suppliers(
     if not _has_table(settings, "features", "supplier_network_risk"):
         return []
     where_sql, params = _build_where_clause({"community_id": community_id})
+    has_flags = _has_table(settings, "features", "supplier_corporate_flags")
     params.append(int(limit))
     manager = DuckDBManager(settings.duckdb_path)
+    if has_flags:
+        with manager.connect(read_only=True) as conn:
+            f_cols = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'features' AND table_name = 'supplier_corporate_flags'"
+                ).fetchall()
+            }
+            has_chrono = {
+                "worst_sanction_temporal_status",
+                "amount_during_sanction_brl",
+                "amount_while_listed_ceis_brl",
+                "rfb_status_timing",
+                "first_payment_ym",
+                "last_payment_ym",
+            }.issubset(f_cols)
+            chrono_select = (
+                """
+                f.worst_sanction_temporal_status,
+                COALESCE(f.amount_during_sanction_brl, 0.0),
+                COALESCE(f.amount_while_listed_ceis_brl, 0.0),
+                f.rfb_status_timing,
+                f.first_payment_ym,
+                f.last_payment_ym
+                """
+                if has_chrono
+                else (
+                    "f.worst_sanction_temporal_status, 0.0, 0.0, "
+                    "CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR)"
+                )
+            )
+            rows = conn.execute(
+                f"""
+                SELECT
+                    s.cnpj, s.razao_social, s.uf, s.total_received_brl, s.community_id, s.pagerank,
+                    s.distinct_parliamentarians, s.distinct_states,
+                    s.shortest_path_to_campaign_donor,
+                    s.direct_campaign_matches, s.qsa_campaign_matches, s.max_cnae_similarity,
+                    COALESCE(f.red_flags_count, 0),
+                    COALESCE(f.has_official_sanction, FALSE),
+                    f.rfb_status,
+                    f.flag_summary_ptbr,
+                    {chrono_select}
+                FROM features.supplier_network_risk AS s
+                LEFT JOIN features.supplier_corporate_flags AS f ON s.cnpj = f.cnpj
+                {where_sql.replace('community_id', 's.community_id')}
+                ORDER BY s.pagerank DESC, s.total_received_brl DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            SupplierRiskListItem(
+                cnpj=str(r[0]),
+                razao_social=str(r[1]) if r[1] is not None else None,
+                uf=str(r[2]) if r[2] is not None else None,
+                total_received_brl=float(r[3] or 0.0),
+                community_id=int(r[4]) if r[4] is not None else None,
+                pagerank=float(r[5] or 0.0),
+                distinct_parliamentarians=int(r[6] or 0),
+                distinct_states=int(r[7] or 0),
+                shortest_path_to_campaign_donor=int(r[8]) if r[8] is not None else None,
+                direct_campaign_matches=int(r[9] or 0),
+                qsa_campaign_matches=int(r[10] or 0),
+                max_cnae_similarity=float(r[11] or 0.0),
+                red_flags_count=int(r[12] or 0),
+                has_official_sanction=bool(r[13]),
+                rfb_status=str(r[14]) if r[14] is not None else None,
+                flag_summary_ptbr=str(r[15]) if r[15] is not None else None,
+                worst_sanction_temporal_status=str(r[16]) if r[16] is not None else None,
+                amount_during_sanction_brl=float(r[17] or 0.0),
+                amount_while_listed_ceis_brl=float(r[18] or 0.0),
+                rfb_status_timing=str(r[19]) if r[19] is not None else None,
+                first_payment_ym=str(r[20]) if r[20] is not None else None,
+                last_payment_ym=str(r[21]) if r[21] is not None else None,
+            )
+            for r in rows
+        ]
+
     rows = manager.query_fetchall(
         f"""
         SELECT
@@ -743,6 +911,60 @@ def get_supplier_dossier(settings: Settings, cnpj: str) -> SupplierDossier | Non
                 for r in match_rows
             ]
 
+        flag_row = None
+        if _has_table(settings, "features", "supplier_corporate_flags"):
+            f_cols = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'features' AND table_name = 'supplier_corporate_flags'"
+                ).fetchall()
+            }
+            has_chrono = {
+                "rfb_status_date",
+                "rfb_status_timing",
+                "first_payment_ym",
+                "last_payment_ym",
+                "sanction_start_date",
+                "sanction_first_seen_date",
+                "amount_during_sanction_brl",
+                "amount_while_listed_ceis_brl",
+                "has_pre_payment_shared_partner",
+            }.issubset(f_cols)
+            ext_cols = (
+                """
+                rfb_status_date, rfb_status_timing, first_payment_ym, last_payment_ym,
+                sanction_start_date, sanction_first_seen_date,
+                COALESCE(amount_during_sanction_brl, 0.0),
+                COALESCE(amount_while_listed_ceis_brl, 0.0),
+                COALESCE(has_pre_payment_shared_partner, FALSE)
+                """
+                if has_chrono
+                else (
+                    "CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
+                    "CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
+                    "0.0, 0.0, FALSE"
+                )
+            )
+            flag_rows = conn.execute(
+                f"""
+                SELECT
+                    rfb_status, rfb_status_reason, red_flags_count, flag_summary_ptbr,
+                    has_official_sanction, sanction_registries, worst_sanction_temporal_status,
+                    is_critical_rfb_status_flag, is_capital_mismatch_flag,
+                    is_young_company_flag, is_shared_partner_flag,
+                    is_shared_address_flag, is_shared_phone_flag,
+                    is_umbrella_cnae_flag, is_single_parliamentarian_flag,
+                    {ext_cols}
+                FROM features.supplier_corporate_flags
+                WHERE cnpj = ?
+                """,
+                [code],
+            ).fetchall()
+            flag_row = flag_rows[0] if flag_rows else None
+
+    osint_mentions = get_entity_osint_mentions(settings, "supplier", code, limit=6)
+
     return SupplierDossier(
         cnpj=code,
         razao_social=(
@@ -774,6 +996,33 @@ def get_supplier_dossier(settings: Settings, cnpj: str) -> SupplierDossier | Non
         max_cnae_similarity=float(net_row[8]) if net_row and net_row[8] is not None else None,
         cnaes=cnaes,
         campaign_matches=campaign_matches,
+        has_official_sanction=bool(flag_row[4]) if flag_row else False,
+        rfb_status=str(flag_row[0]) if flag_row and flag_row[0] is not None else None,
+        rfb_status_reason=str(flag_row[1]) if flag_row and flag_row[1] is not None else None,
+        red_flags_count=int(flag_row[2] or 0) if flag_row else 0,
+        flag_summary_ptbr=str(flag_row[3]) if flag_row and flag_row[3] is not None else None,
+        sanction_registries=str(flag_row[5]) if flag_row and flag_row[5] is not None else None,
+        sanction_temporal_status=str(flag_row[6]) if flag_row and flag_row[6] is not None else None,
+        is_critical_rfb_status_flag=bool(flag_row[7]) if flag_row else False,
+        is_capital_mismatch_flag=bool(flag_row[8]) if flag_row else False,
+        is_young_company_flag=bool(flag_row[9]) if flag_row else False,
+        is_shared_partner_flag=bool(flag_row[10]) if flag_row else False,
+        is_shared_address_flag=bool(flag_row[11]) if flag_row else False,
+        is_shared_phone_flag=bool(flag_row[12]) if flag_row else False,
+        is_umbrella_cnae_flag=bool(flag_row[13]) if flag_row else False,
+        is_single_parliamentarian_flag=bool(flag_row[14]) if flag_row else False,
+        rfb_status_date=str(flag_row[15]) if flag_row and flag_row[15] is not None else None,
+        rfb_status_timing=str(flag_row[16]) if flag_row and flag_row[16] is not None else None,
+        first_payment_ym=str(flag_row[17]) if flag_row and flag_row[17] is not None else None,
+        last_payment_ym=str(flag_row[18]) if flag_row and flag_row[18] is not None else None,
+        sanction_start_date=str(flag_row[19]) if flag_row and flag_row[19] is not None else None,
+        sanction_first_seen_date=(
+            str(flag_row[20]) if flag_row and flag_row[20] is not None else None
+        ),
+        amount_during_sanction_brl=float(flag_row[21] or 0.0) if flag_row else 0.0,
+        amount_while_listed_ceis_brl=float(flag_row[22] or 0.0) if flag_row else 0.0,
+        has_pre_payment_shared_partner=bool(flag_row[23]) if flag_row else False,
+        osint_mentions=osint_mentions,
     )
 
 
@@ -2413,3 +2662,604 @@ def get_curated_reallocation_scenarios(
             )
         )
     return scenarios
+
+
+class SanctionedSupplierRow(BaseModel):
+    """Single private supplier matched against official federal sanction registries."""
+
+    cnpj: str
+    entity_name: str
+    registries: str
+    worst_temporal_status: str
+    total_received_brl: float
+    amount_during_sanction_brl: float
+    amount_before_sanction_brl: float
+    distinct_municipalities: int
+    distinct_parliamentarians: int
+    in_rfb_graph: bool
+
+
+class SanctionsOverviewSummary(BaseModel):
+    """Headline counts and top suppliers matched against CEIS, TCU Debarred, and MTE."""
+
+    sanctioned_cnpjs_count: int = 0
+    total_received_brl: float = 0.0
+    amount_during_sanction_brl: float = 0.0
+    amount_while_listed_ceis_brl: float = 0.0
+    amount_before_sanction_brl: float = 0.0
+    ceis_count: int = 0
+    tcu_count: int = 0
+    mte_count: int = 0
+    paid_during_tcu_count: int = 0
+    paid_while_listed_ceis_count: int = 0
+    critical_rfb_status_count: int = 0
+    rfb_paid_after_status_count: int = 0
+    rfb_status_after_payment_count: int = 0
+    young_companies_count: int = 0
+    pre_payment_shared_partner_count: int = 0
+    multi_flag_count: int = 0
+    top_suppliers: list[SanctionedSupplierRow] = Field(default_factory=list)
+
+
+class CorporateRedFlagRow(BaseModel):
+    """Supplier enriched with the 9 literature-backed corporate red flags."""
+
+    cnpj: str
+    razao_social: str | None = None
+    uf: str | None = None
+    rfb_status: str | None = None
+    share_capital_brl: float | None = None
+    total_received_brl: float = 0.0
+    received_to_capital_ratio: float | None = None
+    red_flags_count: int = 0
+    flag_summary_ptbr: str = ""
+
+
+class MunicipalityEfficiencyRow(BaseModel):
+    """Municipality positioned in the Pix volume vs. social progress efficiency matrix."""
+
+    ibge_code: str
+    municipality_name: str
+    uf: str
+    region: str
+    population_tier: str
+    pix_2020_2024_brl: float
+    pix_per_capita_2020_2024: float
+    pix_peer_percentile: float
+    social_progress_z: float | None = None
+    efficiency_quadrant: str
+    max_atypicality_score: float = 0.0
+    sanctioned_suppliers_count: int = 0
+    sanctioned_amount_brl: float = 0.0
+    delta_ideb_iniciais: float | None = None
+    delta_formal_jobs: float | None = None
+
+
+class EfficiencyQuadrantSummary(BaseModel):
+    """Aggregate efficiency breakdown and extreme cases for Tab 3 visual contrast."""
+
+    alta_conversao_count: int = 0
+    baixa_conversao_alerta_count: int = 0
+    alto_pix_estavel_count: int = 0
+    baixa_conversao_sanctioned_cities: int = 0
+    scatter_sample: list[MunicipalityEfficiencyRow] = Field(default_factory=list)
+    top_alta_conversao: list[MunicipalityEfficiencyRow] = Field(default_factory=list)
+    top_baixa_conversao: list[MunicipalityEfficiencyRow] = Field(default_factory=list)
+
+
+class SpotlightCaseCard(BaseModel):
+    """Clickable real-world case card highlighting concrete project findings."""
+
+    case_key: str
+    tag: str
+    accent: str
+    title: str
+    metric_highlight: str
+    summary_line: str
+    entity_type: Literal["municipality", "supplier"]
+    entity_id: str
+    entity_uf: str | None = None
+
+
+def get_entity_osint_mentions(
+    settings: Settings,
+    entity_type: str,
+    entity_id: str,
+    *,
+    limit: int = 6,
+) -> list[OSINTMentionRow]:
+    """Return filtered OSINT media/control-body mentions for a municipality or CNPJ."""
+    if not _has_table(settings, "marts", "fct_osint_media_mentions"):
+        return []
+    manager = DuckDBManager(settings.duckdb_path)
+    rows = manager.query_fetchall(
+        """
+        SELECT
+            entity_type, entity_id, entity_label, uf, title,
+            source_name, source_domain, published_at, url,
+            mention_category, match_confidence
+        FROM marts.fct_osint_media_mentions
+        WHERE entity_type = ? AND entity_id = ?
+        ORDER BY match_confidence DESC, published_at DESC NULLS LAST
+        LIMIT ?
+        """,
+        [entity_type, entity_id, int(limit)],
+    )
+    return [
+        OSINTMentionRow(
+            entity_type=str(r[0]),
+            entity_id=str(r[1]),
+            entity_label=str(r[2]),
+            uf=str(r[3]) if r[3] is not None else None,
+            title=str(r[4]),
+            source_name=str(r[5]),
+            source_domain=str(r[6]) if r[6] is not None else None,
+            published_at=str(r[7]) if r[7] is not None else None,
+            url=str(r[8]),
+            mention_category=str(r[9]),
+            match_confidence=float(r[10] or 0.0),
+        )
+        for r in rows
+    ]
+
+
+def get_sanctions_overview(settings: Settings, *, limit: int = 50) -> SanctionsOverviewSummary:
+    """Return national sanctions summary and top sanctioned amendment recipients."""
+    if not _has_table(settings, "features", "supplier_sanctions_summary"):
+        return SanctionsOverviewSummary()
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        s_cols = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'features' AND table_name = 'supplier_sanctions_summary'"
+            ).fetchall()
+        }
+        ceis_col = (
+            "COALESCE(SUM(amount_while_listed_ceis_brl), 0.0)"
+            if "amount_while_listed_ceis_brl" in s_cols
+            else "0.0"
+        )
+        ceis_cnt_col = (
+            "SUM(CASE WHEN amount_while_listed_ceis_brl > 0.0 THEN 1 ELSE 0 END)"
+            if "amount_while_listed_ceis_brl" in s_cols
+            else "0"
+        )
+        agg = conn.execute(
+            f"""
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(total_received_brl), 0.0),
+                COALESCE(SUM(amount_during_sanction_brl), 0.0),
+                {ceis_col},
+                COALESCE(SUM(amount_before_sanction_brl), 0.0),
+                SUM(CASE WHEN registries LIKE '%CEIS%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN registries LIKE '%TCU%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN registries LIKE '%MTE%' THEN 1 ELSE 0 END),
+                SUM(
+                    CASE
+                        WHEN registries LIKE '%TCU%' AND amount_during_sanction_brl > 0.0
+                        THEN 1 ELSE 0
+                    END
+                ),
+                {ceis_cnt_col}
+            FROM features.supplier_sanctions_summary
+            """
+        ).fetchone()
+        crit_cnt = 0
+        multi_cnt = 0
+        rfb_after_pay = 0
+        rfb_paid_after = 0
+        young_cnt = 0
+        pre_qsa_cnt = 0
+        if _has_table(settings, "features", "supplier_corporate_flags"):
+            cf_cols = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'features' AND table_name = 'supplier_corporate_flags'"
+                ).fetchall()
+            }
+            rfb_timing_expr = (
+                "SUM(CASE WHEN is_critical_rfb_status_flag "
+                "AND rfb_status_timing = 'paid_after_rfb_status' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN is_critical_rfb_status_flag "
+                "AND rfb_status_timing = 'status_after_last_payment' THEN 1 ELSE 0 END)"
+                if "rfb_status_timing" in cf_cols
+                else "0, 0"
+            )
+            pre_qsa_expr = (
+                "SUM(CASE WHEN COALESCE(has_pre_payment_shared_partner, FALSE) THEN 1 ELSE 0 END)"
+                if "has_pre_payment_shared_partner" in cf_cols
+                else "0"
+            )
+            cf = conn.execute(
+                f"""
+                SELECT
+                    SUM(CASE WHEN is_critical_rfb_status_flag THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN red_flags_count >= 2 THEN 1 ELSE 0 END),
+                    {rfb_timing_expr},
+                    SUM(CASE WHEN is_young_company_flag THEN 1 ELSE 0 END),
+                    {pre_qsa_expr}
+                FROM features.supplier_corporate_flags
+                """
+            ).fetchone()
+            if cf:
+                crit_cnt = int(cf[0] or 0)
+                multi_cnt = int(cf[1] or 0)
+                rfb_paid_after = int(cf[2] or 0)
+                rfb_after_pay = int(cf[3] or 0)
+                young_cnt = int(cf[4] or 0)
+                pre_qsa_cnt = int(cf[5] or 0)
+
+        ceis_order = (
+            "amount_while_listed_ceis_brl DESC,"
+            if "amount_while_listed_ceis_brl" in s_cols
+            else ""
+        )
+        top_rows = conn.execute(
+            f"""
+            SELECT
+                cnpj, entity_name, registries, worst_temporal_status,
+                total_received_brl, amount_during_sanction_brl, amount_before_sanction_brl,
+                distinct_municipalities, distinct_parliamentarians, in_rfb_graph
+            FROM features.supplier_sanctions_summary
+            ORDER BY amount_during_sanction_brl DESC, {ceis_order} total_received_brl DESC
+            LIMIT ?
+            """,
+            [int(limit)],
+        ).fetchall()
+
+    return SanctionsOverviewSummary(
+        sanctioned_cnpjs_count=int(agg[0] or 0) if agg else 0,
+        total_received_brl=float(agg[1] or 0.0) if agg else 0.0,
+        amount_during_sanction_brl=float(agg[2] or 0.0) if agg else 0.0,
+        amount_while_listed_ceis_brl=float(agg[3] or 0.0) if agg else 0.0,
+        amount_before_sanction_brl=float(agg[4] or 0.0) if agg else 0.0,
+        ceis_count=int(agg[5] or 0) if agg else 0,
+        tcu_count=int(agg[6] or 0) if agg else 0,
+        mte_count=int(agg[7] or 0) if agg else 0,
+        paid_during_tcu_count=int(agg[8] or 0) if agg else 0,
+        paid_while_listed_ceis_count=int(agg[9] or 0) if agg else 0,
+        critical_rfb_status_count=crit_cnt,
+        rfb_paid_after_status_count=rfb_paid_after,
+        rfb_status_after_payment_count=rfb_after_pay,
+        young_companies_count=young_cnt,
+        pre_payment_shared_partner_count=pre_qsa_cnt,
+        multi_flag_count=multi_cnt,
+        top_suppliers=[
+            SanctionedSupplierRow(
+                cnpj=str(r[0]),
+                entity_name=str(r[1] or r[0]),
+                registries=str(r[2]),
+                worst_temporal_status=str(r[3]),
+                total_received_brl=float(r[4] or 0.0),
+                amount_during_sanction_brl=float(r[5] or 0.0),
+                amount_before_sanction_brl=float(r[6] or 0.0),
+                distinct_municipalities=int(r[7] or 0),
+                distinct_parliamentarians=int(r[8] or 0),
+                in_rfb_graph=bool(r[9]),
+            )
+            for r in top_rows
+        ],
+    )
+
+
+def get_top_corporate_red_flags(
+    settings: Settings, *, limit: int = 50
+) -> list[CorporateRedFlagRow]:
+    """Return private suppliers ranked by convergent literature corporate flags."""
+    if not _has_table(settings, "features", "supplier_corporate_flags"):
+        return []
+    manager = DuckDBManager(settings.duckdb_path)
+    rows = manager.query_fetchall(
+        """
+        SELECT
+            cnpj, razao_social, uf, rfb_status, share_capital_brl,
+            total_received_brl, received_to_capital_ratio, red_flags_count, flag_summary_ptbr
+        FROM features.supplier_corporate_flags
+        WHERE red_flags_count >= 1
+        ORDER BY red_flags_count DESC, total_received_brl DESC
+        LIMIT ?
+        """,
+        [int(limit)],
+    )
+    return [
+        CorporateRedFlagRow(
+            cnpj=str(r[0]),
+            razao_social=str(r[1]) if r[1] is not None else None,
+            uf=str(r[2]) if r[2] is not None else None,
+            rfb_status=str(r[3]) if r[3] is not None else None,
+            share_capital_brl=float(r[4]) if r[4] is not None else None,
+            total_received_brl=float(r[5] or 0.0),
+            received_to_capital_ratio=float(r[6]) if r[6] is not None else None,
+            red_flags_count=int(r[7] or 0),
+            flag_summary_ptbr=str(r[8] or ""),
+        )
+        for r in rows
+    ]
+
+
+def get_efficiency_matrix_summary(
+    settings: Settings, *, limit_per_quadrant: int = 12
+) -> EfficiencyQuadrantSummary:
+    """Summarize the municipal efficiency quadrants and return scatter + contrast lists."""
+    if not _has_table(settings, "features", "municipality_efficiency_matrix"):
+        return EfficiencyQuadrantSummary()
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        counts_rows = conn.execute(
+            """
+            SELECT
+                efficiency_quadrant,
+                COUNT(*),
+                SUM(CASE WHEN sanctioned_suppliers_count > 0 THEN 1 ELSE 0 END)
+            FROM features.municipality_efficiency_matrix
+            GROUP BY efficiency_quadrant
+            """
+        ).fetchall()
+        q_counts: dict[str, tuple[int, int]] = {
+            str(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in counts_rows
+        }
+
+        scatter_rows = conn.execute(
+            """
+            SELECT
+                ibge_code, municipality_name, uf, region, population_tier,
+                pix_2020_2024_brl, pix_per_capita_2020_2024, pix_peer_percentile,
+                social_progress_z, efficiency_quadrant, max_atypicality_score,
+                sanctioned_suppliers_count, sanctioned_amount_brl,
+                delta_ideb_iniciais, delta_formal_jobs
+            FROM features.municipality_efficiency_matrix
+            WHERE social_progress_z IS NOT NULL AND pix_2020_2024_brl > 0
+            ORDER BY
+                CASE
+                    WHEN efficiency_quadrant IN ('alta_conversao', 'baixa_conversao_alerta')
+                    THEN 1 ELSE 0
+                END DESC,
+                pix_2020_2024_brl DESC
+            LIMIT 1400
+            """
+        ).fetchall()
+
+        top_alta = conn.execute(
+            """
+            SELECT
+                ibge_code, municipality_name, uf, region, population_tier,
+                pix_2020_2024_brl, pix_per_capita_2020_2024, pix_peer_percentile,
+                social_progress_z, efficiency_quadrant, max_atypicality_score,
+                sanctioned_suppliers_count, sanctioned_amount_brl,
+                delta_ideb_iniciais, delta_formal_jobs
+            FROM features.municipality_efficiency_matrix
+            WHERE efficiency_quadrant = 'alta_conversao'
+            ORDER BY pix_2020_2024_brl DESC
+            LIMIT ?
+            """,
+            [int(limit_per_quadrant)],
+        ).fetchall()
+
+        top_baixa = conn.execute(
+            """
+            SELECT
+                ibge_code, municipality_name, uf, region, population_tier,
+                pix_2020_2024_brl, pix_per_capita_2020_2024, pix_peer_percentile,
+                social_progress_z, efficiency_quadrant, max_atypicality_score,
+                sanctioned_suppliers_count, sanctioned_amount_brl,
+                delta_ideb_iniciais, delta_formal_jobs
+            FROM features.municipality_efficiency_matrix
+            WHERE efficiency_quadrant = 'baixa_conversao_alerta'
+            ORDER BY
+                CASE WHEN sanctioned_suppliers_count > 0 THEN 1 ELSE 0 END DESC,
+                sanctioned_amount_brl DESC,
+                pix_2020_2024_brl DESC
+            LIMIT ?
+            """,
+            [int(limit_per_quadrant)],
+        ).fetchall()
+
+    def _to_row(r: tuple[Any, ...]) -> MunicipalityEfficiencyRow:
+        return MunicipalityEfficiencyRow(
+            ibge_code=str(r[0]),
+            municipality_name=str(r[1]),
+            uf=str(r[2]),
+            region=str(r[3]),
+            population_tier=str(r[4]),
+            pix_2020_2024_brl=float(r[5] or 0.0),
+            pix_per_capita_2020_2024=float(r[6] or 0.0),
+            pix_peer_percentile=float(r[7] or 0.0),
+            social_progress_z=float(r[8]) if r[8] is not None else None,
+            efficiency_quadrant=str(r[9]),
+            max_atypicality_score=float(r[10] or 0.0),
+            sanctioned_suppliers_count=int(r[11] or 0),
+            sanctioned_amount_brl=float(r[12] or 0.0),
+            delta_ideb_iniciais=float(r[13]) if r[13] is not None else None,
+            delta_formal_jobs=float(r[14]) if r[14] is not None else None,
+        )
+
+    return EfficiencyQuadrantSummary(
+        alta_conversao_count=q_counts.get("alta_conversao", (0, 0))[0],
+        baixa_conversao_alerta_count=q_counts.get("baixa_conversao_alerta", (0, 0))[0],
+        alto_pix_estavel_count=q_counts.get("alto_pix_estavel", (0, 0))[0],
+        baixa_conversao_sanctioned_cities=q_counts.get("baixa_conversao_alerta", (0, 0))[1],
+        scatter_sample=[_to_row(r) for r in scatter_rows],
+        top_alta_conversao=[_to_row(r) for r in top_alta],
+        top_baixa_conversao=[_to_row(r) for r in top_baixa],
+    )
+
+
+def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
+    """Select up to 4 verified real spotlight cases across sanctions, efficiency, and flags."""
+    cases: list[SpotlightCaseCard] = []
+    used_cnpjs: set[str] = set()
+    used_ibges: set[str] = set()
+
+    if _has_table(settings, "features", "supplier_corporate_flags"):
+        manager = DuckDBManager(settings.duckdb_path)
+        s_rows = manager.query_fetchall(
+            """
+            SELECT
+                cnpj, razao_social, uf, total_received_brl, red_flags_count,
+                flag_summary_ptbr, worst_sanction_temporal_status
+            FROM features.supplier_corporate_flags
+            WHERE has_official_sanction = TRUE
+            ORDER BY
+                CASE
+                    WHEN worst_sanction_temporal_status = 'during_active_sanction' THEN 3
+                    WHEN worst_sanction_temporal_status = 'paid_while_listed_in_ceis' THEN 2
+                    WHEN is_critical_rfb_status_flag THEN 1
+                    ELSE 0
+                END DESC,
+                red_flags_count DESC,
+                total_received_brl DESC
+            LIMIT 1
+            """
+        )
+        if s_rows:
+            r = s_rows[0]
+            cnpj = str(r[0])
+            used_cnpjs.add(cnpj)
+            brl = float(r[3] or 0.0)
+            t_status = str(r[6] or "")
+            tag = (
+                "Pago na Inidoneidade · TCU"
+                if t_status == "during_active_sanction"
+                else (
+                    "Pago já Listado · CEIS"
+                    if t_status == "paid_while_listed_in_ceis"
+                    else "Sanção Oficial · RFB/CEIS"
+                )
+            )
+            cases.append(
+                SpotlightCaseCard(
+                    case_key="spotlight_sanction",
+                    tag=tag,
+                    accent="#E05A47",
+                    title=str(r[1] or cnpj),
+                    metric_highlight=f"R$ {brl / 1e6:.1f} mi".replace(".", ","),
+                    summary_line=str(r[5] or ""),
+                    entity_type="supplier",
+                    entity_id=cnpj,
+                    entity_uf=str(r[2]) if r[2] is not None else None,
+                )
+            )
+
+    if _has_table(settings, "features", "municipality_efficiency_matrix"):
+        manager = DuckDBManager(settings.duckdb_path)
+        alta_rows = manager.query_fetchall(
+            """
+            SELECT
+                ibge_code, municipality_name, uf, pix_2020_2024_brl,
+                social_progress_z, delta_ideb_iniciais, delta_formal_jobs
+            FROM features.municipality_efficiency_matrix
+            WHERE efficiency_quadrant = 'alta_conversao' AND pix_2020_2024_brl > 0
+            ORDER BY
+                CASE WHEN pix_2020_2024_brl >= 15000000 THEN 1 ELSE 0 END DESC,
+                social_progress_z DESC,
+                pix_2020_2024_brl DESC
+            LIMIT 1
+            """
+        )
+        if alta_rows:
+            r = alta_rows[0]
+            ibge = str(r[0])
+            used_ibges.add(ibge)
+            brl = float(r[3] or 0.0)
+            z_val = float(r[4] or 0.0)
+            cases.append(
+                SpotlightCaseCard(
+                    case_key="spotlight_high_eff",
+                    tag="Onde o Pix Funcionou",
+                    accent="#3DD68C",
+                    title=f"{r[1]} ({r[2]})",
+                    metric_highlight=f"Índice +{z_val:.2f}".replace(".", ","),
+                    summary_line=(
+                        f"R$ {brl / 1e6:.1f} mi em Pix · avanço acima dos pares do porte e IDHM"
+                    ).replace(".", ","),
+                    entity_type="municipality",
+                    entity_id=ibge,
+                    entity_uf=str(r[2]),
+                )
+            )
+
+        baixa_rows = manager.query_fetchall(
+            """
+            SELECT
+                ibge_code, municipality_name, uf, pix_2020_2024_brl,
+                social_progress_z, sanctioned_suppliers_count, sanctioned_amount_brl
+            FROM features.municipality_efficiency_matrix
+            WHERE efficiency_quadrant = 'baixa_conversao_alerta' AND pix_2020_2024_brl > 0
+            ORDER BY
+                CASE WHEN sanctioned_suppliers_count > 0 THEN 1 ELSE 0 END DESC,
+                sanctioned_amount_brl DESC,
+                pix_2020_2024_brl DESC
+            LIMIT 3
+            """
+        )
+        for r in baixa_rows:
+            ibge = str(r[0])
+            if ibge in used_ibges:
+                continue
+            used_ibges.add(ibge)
+            brl = float(r[3] or 0.0)
+            s_cnt = int(r[5] or 0)
+            s_part = f" · {s_cnt} fornecedor(es) sancionado(s)" if s_cnt > 0 else ""
+            cases.append(
+                SpotlightCaseCard(
+                    case_key="spotlight_low_eff",
+                    tag="Baixa Conversão + Alerta",
+                    accent="#F59E0B",
+                    title=f"{r[1]} ({r[2]})",
+                    metric_highlight=(
+                        f"Índice {float(r[4] or 0.0):.2f}"
+                        .replace(".", ",")
+                        .replace("-", "−")
+                    ),
+                    summary_line=(
+                        f"R$ {brl / 1e6:.1f} mi em Pix · abaixo dos pares{s_part}"
+                    ).replace(".", ","),
+                    entity_type="municipality",
+                    entity_id=ibge,
+                    entity_uf=str(r[2]),
+                )
+            )
+            break
+
+    if _has_table(settings, "features", "supplier_corporate_flags"):
+        manager = DuckDBManager(settings.duckdb_path)
+        flag_rows = manager.query_fetchall(
+            """
+            SELECT
+                cnpj, razao_social, uf, total_received_brl,
+                red_flags_count, received_to_capital_ratio, flag_summary_ptbr
+            FROM features.supplier_corporate_flags
+            WHERE red_flags_count >= 2
+            ORDER BY
+                red_flags_count DESC,
+                COALESCE(received_to_capital_ratio, 0.0) DESC,
+                total_received_brl DESC
+            LIMIT 5
+            """
+        )
+        for r in flag_rows:
+            cnpj = str(r[0])
+            if cnpj in used_cnpjs:
+                continue
+            cases.append(
+                SpotlightCaseCard(
+                    case_key="spotlight_corp_flags",
+                    tag=f"{int(r[4] or 0)} Sinais Societários",
+                    accent="#A78BFA",
+                    title=str(r[1] or cnpj),
+                    metric_highlight=f"R$ {float(r[3] or 0.0) / 1e6:.1f} mi".replace(".", ","),
+                    summary_line=str(r[6] or ""),
+                    entity_type="supplier",
+                    entity_id=cnpj,
+                    entity_uf=str(r[2]) if r[2] is not None else None,
+                )
+            )
+            break
+
+    return cases

@@ -24,6 +24,8 @@ SNAPSHOT_TABLES: tuple[tuple[str, str], ...] = (
     ("marts", "fct_supplier_campaign_matches"),
     ("marts", "fct_municipal_outcomes"),
     ("marts", "fct_causal_panel"),
+    ("marts", "fct_sanctioned_amendment_payments"),
+    ("marts", "fct_osint_media_mentions"),
     ("marts", "data_quality_checks"),
     ("features", "municipality_year_scored"),
     ("features", "municipality_risk_profile"),
@@ -35,6 +37,10 @@ SNAPSHOT_TABLES: tuple[tuple[str, str], ...] = (
     ("features", "causal_cate_summary"),
     ("features", "causal_rdd_results"),
     ("features", "counterfactual_reallocation"),
+    ("features", "supplier_sanctions_summary"),
+    ("features", "supplier_corporate_flags"),
+    ("features", "shared_partner_clusters"),
+    ("features", "municipality_efficiency_matrix"),
 )
 
 

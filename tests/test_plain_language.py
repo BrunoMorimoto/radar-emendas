@@ -196,7 +196,7 @@ def test_tabs_2_3_4_plain_language_helpers() -> None:
 
     es_gdp = es_row.model_copy(update={"outcome_col": "log_gdp_per_capita"})
     gdp_summary = summarize_causal_outcome([es_gdp], "log_gdp_per_capita")
-    assert gdp_summary["label"] == "PIB per capita (log)"
+    assert gdp_summary["label"] == "Riqueza por habitante (PIB)"
     multi_rows = [
         es_row,
         es_gdp,
