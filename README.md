@@ -1,5 +1,7 @@
 # Radar Emendas
 
+**Por [Bruno Morimoto](https://www.linkedin.com/in/bruno-morimoto-329844250)** · [LinkedIn](https://www.linkedin.com/in/bruno-morimoto-329844250) · [GitHub](https://github.com/BrunoMorimoto/radar-emendas)
+
 Plataforma ponta a ponta de **engenharia de dados, detecção de anomalias, NLP em português, grafos societários, inferência causal e otimização prescritiva** construída sobre dados oficiais do orçamento público brasileiro (**Emendas Parlamentares e *Emendas Pix***, 2020–presente).
 
 Projetado como um **cockpit analítico em 2 camadas**: a superfície traduz achados estatísticos para cidadãos e jornalistas em linguagem clara, enquanto os bastidores e painéis expansíveis expõem Modified Z-Scores estratificados por porte, explicações SHAP, PageRank e comunidades de Louvain, estimativas TWFE Event-Study / RDD e modelos matemáticos HiGHS (MILP e LP) para auditores e cientistas de dados.
@@ -172,3 +174,9 @@ uv run radar-emendas export-snapshot
 ```
 
 </details>
+
+---
+
+## Autor
+
+**Bruno Morimoto** — [LinkedIn](https://www.linkedin.com/in/bruno-morimoto-329844250) · [GitHub](https://github.com/BrunoMorimoto/radar-emendas)

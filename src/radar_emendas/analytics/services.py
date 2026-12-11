@@ -3090,6 +3090,35 @@ def get_efficiency_matrix_summary(
     )
 
 
+def _humanize_spotlight_summary(raw_summary: str) -> str:
+    """Rewrite internal database flag tokens into crisp newspaper Portuguese for Tab 1."""
+    txt = str(raw_summary or "")
+    replacements = (
+        ("CEIS_CGU, TCU_INIDONEOS", "TCU e Governo Federal"),
+        ("TCU_INIDONEOS", "TCU"),
+        ("CEIS_CGU", "Governo Federal"),
+        ("Pago durante inidoneidade", "Proibida de contratar e paga mesmo assim"),
+        ("Pago enquanto listado", "Paga enquanto constava punida"),
+        ("RFB INAPTA após repasses (OMISSAO DE DECLARACOES)", "depois ficou irregular na Receita"),
+        ("RFB SUSPENSA após repasses (DETERMINACAO JUDICIAL)", "suspensa por decisão judicial"),
+        ("Situação RFB INAPTA (OMISSAO DE DECLARACOES)", "Irregular na Receita Federal"),
+        (
+            "Situação RFB SUSPENSA (DETERMINACAO JUDICIAL)",
+            "Suspensa na Receita por decisão judicial",
+        ),
+        ("ME/EPP guarda-chuva com", "Empresa pequena com"),
+        ("CNAEs secundários", "ramos diferentes"),
+        ("1 sócio(s) em comum com outras 1 beneficiária(s)", "1 sócio em comum com outra empresa"),
+        ("sócio(s) em comum com outras", "sócios em comum com"),
+        ("beneficiária(s)", "empresas"),
+        ("Dependência de parlamentar único (>= R$ 2 mi)", "Só 1 parlamentar enviou (>= R$ 2 mi)"),
+        ("raízes de CNPJ", "outras empresas"),
+    )
+    for src, dst in replacements:
+        txt = txt.replace(src, dst)
+    return txt
+
+
 def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
     """Select up to 4 verified real spotlight cases across sanctions, efficiency, and flags."""
     cases: list[SpotlightCaseCard] = []
@@ -3124,13 +3153,9 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             brl = float(r[3] or 0.0)
             t_status = str(r[6] or "")
             tag = (
-                "Pago na Inidoneidade · TCU"
-                if t_status == "during_active_sanction"
-                else (
-                    "Pago já Listado · CEIS"
-                    if t_status == "paid_while_listed_in_ceis"
-                    else "Sanção Oficial · RFB/CEIS"
-                )
+                "Empresa Punida · Paga Mesmo Assim"
+                if t_status in {"during_active_sanction", "paid_while_listed_in_ceis"}
+                else "Empresa Punida · Receita/Governo"
             )
             cases.append(
                 SpotlightCaseCard(
@@ -3139,7 +3164,7 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
                     accent="#E05A47",
                     title=str(r[1] or cnpj),
                     metric_highlight=f"R$ {brl / 1e6:.1f} mi".replace(".", ","),
-                    summary_line=str(r[5] or ""),
+                    summary_line=_humanize_spotlight_summary(str(r[5] or "")),
                     entity_type="supplier",
                     entity_id=cnpj,
                     entity_uf=str(r[2]) if r[2] is not None else None,
@@ -3167,16 +3192,15 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             ibge = str(r[0])
             used_ibges.add(ibge)
             brl = float(r[3] or 0.0)
-            z_val = float(r[4] or 0.0)
             cases.append(
                 SpotlightCaseCard(
                     case_key="spotlight_high_eff",
                     tag="Onde o Pix Funcionou",
                     accent="#3DD68C",
                     title=f"{r[1]} ({r[2]})",
-                    metric_highlight=f"Índice +{z_val:.2f}".replace(".", ","),
+                    metric_highlight="Avançou muito mais",
                     summary_line=(
-                        f"R$ {brl / 1e6:.1f} mi em Pix · avanço acima dos pares do porte e IDHM"
+                        f"R$ {brl / 1e6:.1f} mi em Pix · nota social bem acima de cidades parecidas"
                     ).replace(".", ","),
                     entity_type="municipality",
                     entity_id=ibge,
@@ -3205,20 +3229,20 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             used_ibges.add(ibge)
             brl = float(r[3] or 0.0)
             s_cnt = int(r[5] or 0)
-            s_part = f" · {s_cnt} fornecedor(es) sancionado(s)" if s_cnt > 0 else ""
+            s_part = (
+                " · 1 empresa punida"
+                if s_cnt == 1
+                else (f" · {s_cnt} empresas punidas" if s_cnt > 1 else "")
+            )
             cases.append(
                 SpotlightCaseCard(
                     case_key="spotlight_low_eff",
-                    tag="Baixa Conversão + Alerta",
+                    tag="Recebeu Muito e Não Avançou",
                     accent="#F59E0B",
                     title=f"{r[1]} ({r[2]})",
-                    metric_highlight=(
-                        f"Índice {float(r[4] or 0.0):.2f}"
-                        .replace(".", ",")
-                        .replace("-", "−")
-                    ),
+                    metric_highlight="Ficou para trás",
                     summary_line=(
-                        f"R$ {brl / 1e6:.1f} mi em Pix · abaixo dos pares{s_part}"
+                        f"R$ {brl / 1e6:.1f} mi em Pix · abaixo de cidades parecidas{s_part}"
                     ).replace(".", ","),
                     entity_type="municipality",
                     entity_id=ibge,
@@ -3250,11 +3274,11 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             cases.append(
                 SpotlightCaseCard(
                     case_key="spotlight_corp_flags",
-                    tag=f"{int(r[4] or 0)} Sinais Societários",
+                    tag=f"{int(r[4] or 0)} Sinais de Alerta",
                     accent="#A78BFA",
                     title=str(r[1] or cnpj),
                     metric_highlight=f"R$ {float(r[3] or 0.0) / 1e6:.1f} mi".replace(".", ","),
-                    summary_line=str(r[6] or ""),
+                    summary_line=_humanize_spotlight_summary(str(r[6] or "")),
                     entity_type="supplier",
                     entity_id=cnpj,
                     entity_uf=str(r[2]) if r[2] is not None else None,

@@ -72,6 +72,8 @@ from radar_emendas.dashboard.plain_language import (
     translate_idhm_tier,
     translate_population_tier,
     translate_quality_layer,
+    translate_registry_names,
+    translate_rfb_status,
     translate_sanction_timing,
     translate_theme,
     translate_xai_feature,
@@ -636,12 +638,49 @@ def render_municipalities_tab(
         f'<div class="re-headline-sub">{html.escape(subheadline)}</div>'
         f"</div>"
         + render_findings_grid_html(resolved_findings)
-        + '<div class="re-sub" style="margin:0.05rem 0 0.45rem 0;font-size:0.78rem;">'
+        + '<div class="re-sub" style="margin:0.05rem 0 0.35rem 0;font-size:0.78rem;">'
         "Recorte territorial: repasses aos municípios (Pix + CGU municipal). "
-        "Para empresas privadas sancionadas e alertas societários, veja "
+        "Para empresas privadas punidas e alertas societários, veja "
         "<b>Quem recebe os contratos?</b>.</div>",
         unsafe_allow_html=True,
     )
+
+    if selected_uf is None and selected_year is None:
+        with st.expander(
+            "Primeira vez aqui? Entenda em 30 segundos o que são Emendas Pix e como ler",
+            expanded=False,
+        ):
+            g1, g2, g3 = st.columns(3, gap="medium")
+            g1.markdown(
+                '<div class="re-finding-card" style="border-top:2px solid #60A5FA;">'
+                '<div class="re-finding-label" style="color:#60A5FA;">'
+                "1. O que é uma Emenda?</div>"
+                '<div class="re-finding-sub" style="margin-top:0.35rem;line-height:1.45;">'
+                "É parte do orçamento federal que deputados e senadores escolhem para qual "
+                "cidade enviar (saúde, escolas, obras ou custeio)."
+                "</div></div>",
+                unsafe_allow_html=True,
+            )
+            g2.markdown(
+                '<div class="re-finding-card" style="border-top:2px solid #F59E0B;">'
+                '<div class="re-finding-label" style="color:#F59E0B;">'
+                '2. Por que "Emenda Pix"?</div>'
+                '<div class="re-finding-sub" style="margin-top:0.35rem;line-height:1.45;">'
+                "O dinheiro cai direto na conta da prefeitura — sem projeto prévio detalhado e sem "
+                "o governo federal rastrear qual empresa foi contratada na ponta."
+                "</div></div>",
+                unsafe_allow_html=True,
+            )
+            g3.markdown(
+                '<div class="re-finding-card" style="border-top:2px solid #3DD68C;">'
+                '<div class="re-finding-label" style="color:#3DD68C;">'
+                "3. Como ler os alertas?</div>"
+                '<div class="re-finding-sub" style="margin-top:0.35rem;line-height:1.45;">'
+                "Vermelho indica prioridade para fiscalização; verde mostra cidades que "
+                "avançaram bem. Nenhum alerta aqui é acusação judicial."
+                "</div></div>",
+                unsafe_allow_html=True,
+            )
 
     if selected_uf is None and selected_year is None:
         raw_spotlights = _cached_spotlight_cases(str(settings.duckdb_path), str(settings.data_dir))
@@ -1220,7 +1259,7 @@ def render_municipalities_tab(
                     (
                         f"Pico em {peak_pt.fiscal_year}",
                         f"{format_int(peak_pt.municipalities_count)} cidades",
-                        f"{peak_pct_str}% do Brasil",
+                        f"{peak_pct_str} do Brasil",
                         "#3DD68C",
                     ),
                     (
@@ -1300,52 +1339,52 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
 
     cov_pct_str = f"{coverage.coverage_pct:.1f}%".replace(".", ",")
     cov_sub = (
-        f"{format_brl(total_brl, compact=True)} · {cov_pct_str} do vol. privado"
+        f"{format_brl(total_brl, compact=True)} · {cov_pct_str} da verba privada"
         if coverage.total_private_brl > 0.0
         else f"{format_brl(total_brl, compact=True)} recebidos"
     )
     active_sanc_brl = (
         sanc_overview.amount_during_sanction_brl + sanc_overview.amount_while_listed_ceis_brl
     )
-    has_chrono_counts = (
-        sanc_overview.paid_during_tcu_count > 0 or sanc_overview.paid_while_listed_ceis_count > 0
+    active_sanc_cnt = (
+        sanc_overview.paid_during_tcu_count + sanc_overview.paid_while_listed_ceis_count
     )
+    has_chrono_counts = active_sanc_cnt > 0
 
     kpi_specs = (
         (
-            "Empresas investigadas",
-            f"{format_int(len(all_suppliers))} CNPJs",
+            "Empresas analisadas",
+            f"{format_int(len(all_suppliers))} empresas",
             cov_sub,
             "#60A5FA",
         ),
         (
-            "Pagas já sancionadas" if has_chrono_counts else "Sanções (CEIS/TCU/MTE)",
+            "Pagas mesmo punidas" if has_chrono_counts else "Empresas punidas",
             (
-                f"{sanc_overview.paid_during_tcu_count} TCU · "
-                f"{sanc_overview.paid_while_listed_ceis_count} CEIS"
+                f"{format_int(active_sanc_cnt)} empresas"
                 if has_chrono_counts
-                else f"{format_int(sanc_overview.sanctioned_cnpjs_count)} CNPJs"
+                else f"{format_int(sanc_overview.sanctioned_cnpjs_count)} empresas"
             ),
             (
-                f"{format_brl(active_sanc_brl, compact=True)} após já constarem nas listas"
+                f"{format_brl(active_sanc_brl, compact=True)} após punição no governo/TCU"
                 if has_chrono_counts
                 else f"{format_brl(sanc_overview.total_received_brl, compact=True)} recebidos"
             ),
             "#E05A47",
         ),
         (
-            "RFB Inapta / Suspensa",
-            f"{format_int(sanc_overview.critical_rfb_status_count)} CNPJs",
+            "Irregulares na Receita",
+            f"{format_int(sanc_overview.critical_rfb_status_count)} empresas",
             (
-                f"{sanc_overview.rfb_paid_after_status_count} paga inapta · "
+                f"{sanc_overview.rfb_paid_after_status_count} paga já irregular · "
                 f"{sanc_overview.rfb_status_after_payment_count} após repasses"
             ),
             "#F59E0B",
         ),
         (
-            "Vínculos TSE 2022",
+            "Ligadas a campanhas",
             f"{format_int(with_camp)} empresas",
-            f"campanhas · {format_int(sanc_overview.multi_flag_count)} c/ 2+ alertas",
+            f"eleições 2022 · {format_int(sanc_overview.multi_flag_count)} com 2+ alertas",
             "#A78BFA",
         ),
     )
@@ -1358,32 +1397,34 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
         for label, val, sub, color in kpi_specs
     )
 
+    post_tcu_cnt = max(sanc_overview.tcu_count - sanc_overview.paid_during_tcu_count, 0)
     chrono_strip = (
         '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
         'gap:0.65rem;margin:-0.2rem 0 0.75rem 0;">'
         '<div class="re-city-card" style="border-left:3px solid #E05A47;margin:0;">'
         '<div style="font-size:0.72rem;font-weight:600;color:#E05A47;text-transform:uppercase;">'
-        "Antes / Durante o pagamento</div>"
+        "Antes ou durante o pagamento</div>"
         '<div class="re-sub" style="font-size:0.78rem;margin-top:0.2rem;line-height:1.4;">'
-        f"<b>{format_int(sanc_overview.paid_while_listed_ceis_count)}</b> pagas após inclusão "
-        f"no CEIS · <b>{sanc_overview.paid_during_tcu_count}</b> durante inidoneidade TCU · "
-        f"<b>{sanc_overview.young_companies_count}</b> abertas há &lt;= 2 anos no 1º pagamento · "
-        f"<b>{sanc_overview.rfb_paid_after_status_count}</b> paga já INAPTA."
+        f"<b>{format_int(sanc_overview.paid_while_listed_ceis_count)}</b> pagas após entrar na "
+        f"lista de punidas · <b>{sanc_overview.paid_during_tcu_count}</b> durante proibição "
+        f"do Tribunal de Contas · <b>{sanc_overview.young_companies_count}</b> abertas há "
+        f"&lt;= 2 anos no 1º repasse · <b>{sanc_overview.rfb_paid_after_status_count}</b> "
+        "paga já irregular na Receita."
         "</div></div>"
         '<div class="re-city-card" style="border-left:3px solid #F59E0B;margin:0;">'
         '<div style="font-size:0.72rem;font-weight:600;color:#F59E0B;text-transform:uppercase;">'
         "Depois do pagamento (rastro)</div>"
         '<div class="re-sub" style="font-size:0.78rem;margin-top:0.2rem;line-height:1.4;">'
-        f"<b>{sanc_overview.tcu_count - sanc_overview.paid_during_tcu_count}</b> TCU inidôneas e "
-        f"<b>{sanc_overview.rfb_status_after_payment_count}</b> RFB INAPTA/SUSPENSA ocorreram "
-        "após os repasses (inclui suspensões judiciais de ICA, CPASC e PRO ESPORTE)."
+        f"<b>{post_tcu_cnt}</b> proibições do Tribunal de Contas e "
+        f"<b>{sanc_overview.rfb_status_after_payment_count}</b> situações irregulares na Receita "
+        "aconteceram depois dos repasses (incluindo 3 entidades suspensas pela Justiça)."
         "</div></div>"
         '<div class="re-city-card" style="border-left:3px solid #60A5FA;margin:0;">'
         '<div style="font-size:0.72rem;font-weight:600;color:#60A5FA;text-transform:uppercase;">'
-        "O que o Pix não mostra no dado federal</div>"
+        "Por que o Pix não aparece aqui?</div>"
         '<div class="re-sub" style="font-size:0.78rem;margin-top:0.2rem;line-height:1.4;">'
-        "Emendas Pix param no CNPJ da <b>Prefeitura</b> na CGU/Transferegov. Estes cruzamentos "
-        "privados auditam emendas de Bancada, Relator, Comissão e Individuais c/ CNPJ na ponta."
+        "Nos dados federais, as Emendas Pix param na conta da <b>Prefeitura</b>. Esta tela "
+        "audita emendas tradicionais, onde o governo identifica qual empresa foi contratada."
         "</div></div></div>"
     )
     st.markdown(
@@ -1418,16 +1459,16 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
             key="supplier_inline_search",
         )
     with f_col3:
-        comm_options = ["Todos os grupos", *[f"Grupo {c}" for c in communities]]
+        comm_options = ["Todas as redes", *[f"Rede {c}" for c in communities]]
         picked_comm = st.selectbox(
-            "Grupo da rede",
+            "Rede de empresas",
             options=comm_options,
             label_visibility="collapsed",
             key="supplier_comm_select",
         )
     comm_id = (
-        int(picked_comm.replace("Grupo ", ""))
-        if picked_comm and picked_comm.startswith("Grupo ")
+        int(picked_comm.replace("Rede ", ""))
+        if picked_comm and picked_comm.startswith("Rede ")
         else None
     )
 
@@ -1520,9 +1561,9 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
             size_max=20,
             opacity=0.80,
             labels={
-                "total_received_brl": "Total recebido de emendas (R$, esc. log)",
-                "distinct_parliamentarians": "Parlamentares distintos",
-                "tse_status": "Campanha 2022",
+                "total_received_brl": "Total recebido de emendas (R$, escala proporcional)",
+                "distinct_parliamentarians": "Parlamentares que enviaram verba",
+                "tse_status": "Eleições 2022",
             },
         )
         fig.update_traces(
@@ -1531,7 +1572,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                 "CNPJ: %{customdata[2]} · %{customdata[3]}<br>"
                 "Total recebido: %{customdata[4]}<br>"
                 "Parlamentares: %{customdata[5]} · Estados: %{customdata[6]}<br>"
-                "Vínculos TSE 2022: %{customdata[7]} · PageRank: %{customdata[8]}"
+                "Conexões em campanhas (2022): %{customdata[7]}"
                 "<extra></extra>"
             )
         )
@@ -1582,24 +1623,32 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                 matches_cnt = sup.direct_campaign_matches + sup.qsa_campaign_matches
                 if sup.worst_sanction_temporal_status == "during_active_sanction":
                     badge_html = (
-                        '<span class="re-badge re-badge-risk">Pago na inidoneidade</span>'
+                        '<span class="re-badge re-badge-risk">Paga na proibição</span>'
                     )
                 elif sup.worst_sanction_temporal_status == "paid_while_listed_in_ceis":
-                    badge_html = '<span class="re-badge re-badge-risk">Pago no CEIS</span>'
+                    badge_html = '<span class="re-badge re-badge-risk">Paga já punida</span>'
                 elif sup.has_official_sanction:
-                    badge_html = '<span class="re-badge re-badge-risk">Sanção oficial</span>'
+                    badge_html = '<span class="re-badge re-badge-risk">Punição oficial</span>'
                 elif sup.red_flags_count >= 2:
                     badge_html = (
                         f'<span class="re-badge re-badge-warn">'
-                        f"{sup.red_flags_count} alertas RFB</span>"
+                        f"{sup.red_flags_count} alertas</span>"
                     )
                 elif matches_cnt > 0:
                     badge_html = (
                         f'<span class="re-badge re-badge-risk">'
-                        f"{matches_cnt} vínculo(s) TSE 2022</span>"
+                        f"{matches_cnt} lig. eleitoral</span>"
                     )
                 else:
                     badge_html = '<span class="re-badge re-badge-pass">Sem alerta crítico</span>'
+                parl_lbl = (
+                    "1 parlamentar"
+                    if sup.distinct_parliamentarians == 1
+                    else f"{sup.distinct_parliamentarians} parlamentares"
+                )
+                uf_lbl = (
+                    "1 estado" if sup.distinct_states == 1 else f"{sup.distinct_states} estados"
+                )
                 c1, c2 = st.columns([3.0, 1.0], vertical_alignment="center")
                 with c1:
                     st.markdown(
@@ -1613,8 +1662,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
                         'margin-top:0.22rem;">'
                         f"{html.escape(sup.uf or '—')} · "
                         f"{html.escape(format_brl(sup.total_received_brl, compact=True))} · "
-                        f"{sup.distinct_parliamentarians} parlamentar(es) · "
-                        f"{sup.distinct_states} estado(s)"
+                        f"{parl_lbl} · {uf_lbl}"
                         f"</div></div>",
                         unsafe_allow_html=True,
                     )
@@ -1639,16 +1687,15 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
         status_badges: list[str] = []
         if dossier.has_official_sanction and dossier.sanction_registries:
             t_lbl, t_cls = translate_sanction_timing(dossier.sanction_temporal_status)
+            reg_lbl = translate_registry_names(dossier.sanction_registries)
             status_badges.append(
                 f'<span class="re-badge {t_cls}">'
-                f"{html.escape(dossier.sanction_registries)}: {html.escape(t_lbl)}</span>"
+                f"{html.escape(reg_lbl)}: {html.escape(t_lbl)}</span>"
             )
         if dossier.rfb_status in {"INAPTA", "SUSPENSA"}:
-            reason_txt = (
-                f" ({dossier.rfb_status_reason})" if dossier.rfb_status_reason else ""
-            )
+            rfb_lbl = translate_rfb_status(dossier.rfb_status, dossier.rfb_status_reason)
             rfb_t_txt = (
-                " · paga após ficar inapta"
+                " · paga já irregular"
                 if dossier.rfb_status_timing == "paid_after_rfb_status"
                 else (
                     " · após os repasses"
@@ -1658,36 +1705,37 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
             )
             status_badges.append(
                 f'<span class="re-badge re-badge-risk">'
-                f"RFB {html.escape(dossier.rfb_status)}{html.escape(reason_txt)}"
-                f"{html.escape(rfb_t_txt)}</span>"
+                f"{html.escape(rfb_lbl)}{html.escape(rfb_t_txt)}</span>"
             )
         if dossier.is_capital_mismatch_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Desproporção Capital Social</span>'
+                '<span class="re-badge re-badge-warn">Capital muito menor que o recebido</span>'
             )
         if dossier.is_young_company_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Recém-aberta (&lt;= 2 anos)</span>'
+                '<span class="re-badge re-badge-warn">Aberta há menos de 2 anos</span>'
             )
         if dossier.is_shared_partner_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Sócio compartilhado (QSA)</span>'
+                '<span class="re-badge re-badge-warn">Sócios em comum com outras empresas</span>'
             )
         if dossier.is_shared_address_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Endereço compartilhado</span>'
+                '<span class="re-badge re-badge-warn">Mesmo endereço de outras empresas</span>'
             )
         if dossier.is_shared_phone_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Telefone compartilhado</span>'
+                '<span class="re-badge re-badge-warn">Mesmo telefone de outras empresas</span>'
             )
         if dossier.is_umbrella_cnae_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">ME/EPP Guarda-chuva (30+ CNAEs)</span>'
+                '<span class="re-badge re-badge-warn">'
+                "Empresa pequena com 30+ ramos distintos</span>"
             )
         if dossier.is_single_parliamentarian_flag:
             status_badges.append(
-                '<span class="re-badge re-badge-warn">Parlamentar único (&gt;= R$ 2 mi)</span>'
+                '<span class="re-badge re-badge-warn">'
+                "Só 1 parlamentar enviou (&gt;= R$ 2 mi)</span>"
             )
 
         badges_row = (
@@ -1715,19 +1763,19 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
             )
         if dossier.has_official_sanction:
             ref_date = dossier.sanction_start_date or dossier.sanction_first_seen_date
-            prefix = "Início sanção" if dossier.sanction_start_date else "1º registro espelho CEIS"
+            prefix = "Início da punição" if dossier.sanction_start_date else "1º registro na lista"
             if ref_date:
                 timeline_steps.append(f"<b>{prefix}:</b> {html.escape(format_ym_ptbr(ref_date))}")
             active_amt = dossier.amount_during_sanction_brl + dossier.amount_while_listed_ceis_brl
             if active_amt > 0.0:
                 timeline_steps.append(
-                    "<b>Pago já na lista:</b> "
+                    "<b>Pago já punida:</b> "
                     f"<span style='color:#E05A47;'>"
                     f"{html.escape(format_brl(active_amt, compact=True))}</span>"
                 )
         if dossier.rfb_status in {"INAPTA", "SUSPENSA"} and dossier.rfb_status_date:
             timeline_steps.append(
-                f"<b>RFB {html.escape(dossier.rfb_status)}:</b> "
+                f"<b>Receita Federal ({html.escape(dossier.rfb_status)}):</b> "
                 f"{html.escape(format_ym_ptbr(dossier.rfb_status_date))}"
             )
         if len(timeline_steps) >= 2:
@@ -1833,7 +1881,7 @@ def render_suppliers_tab(settings: Settings, *, selected_cnpj: str | None) -> No
 
         cnae_lbl, cnae_cls = classify_cnae_alignment(dossier.max_cnae_similarity)
         with st.expander(
-            "Como calculamos a rede e os 9 sinais de auditoria? (Literatura)",
+            "Para especialistas: detalhes técnicos e referências (PageRank, CNAEs e Lei 14.133)",
             expanded=False,
         ):
             st.markdown(
@@ -2047,15 +2095,15 @@ def render_causal_tab(settings: Settings) -> None:
         st.markdown(
             '<div class="re-section-header">'
             '<div class="re-section-title">'
-            "Onde o Pix funcionou vs. Onde virou alerta (Matriz de Eficiência)</div>"
+            "Onde o Pix funcionou vs. Onde virou alerta</div>"
             '<div class="re-section-sub">'
-            "Contrastando volume de Pix por morador (2020–2024) contra evolução real nos "
-            "indicadores frente a cidades do mesmo porte e IDHM: "
+            "Cruzamento entre quanto Pix cada cidade recebeu por morador (2020–2024) e a evolução "
+            "real em educação, saúde, PIB e emprego frente a cidades parecidas: "
             f'<span class="tn"><b style="color:#3DD68C;">'
-            f"{format_int(eff.alta_conversao_count)} alta conversão</b> · "
+            f"{format_int(eff.alta_conversao_count)} avançaram muito</b> · "
             f'<b style="color:#E05A47;">{format_int(eff.baixa_conversao_alerta_count)} '
-            "baixa conversão + alerta</b> "
-            f"({format_int(eff.baixa_conversao_sanctioned_cities)} com fornecedor sancionado)"
+            "ficaram para trás</b> "
+            f"({format_int(eff.baixa_conversao_sanctioned_cities)} com empresa punida)"
             "</span><br>"
             "<span style='font-size:0.78rem;color:#9CA3AF;'>"
             "Eixo horizontal: Pix recebido por habitante · Eixo vertical: evolução social frente a "
@@ -2096,9 +2144,9 @@ def render_causal_tab(settings: Settings) -> None:
             log_x=True,
             opacity=0.78,
             labels={
-                "pix_per_capita_2020_2024": "Pix por morador 2020–2024 (R$/hab, esc. log)",
-                "social_progress_z": "Evolução social relativa aos pares (Z)",
-                "quad_label": "Quadrante",
+                "pix_per_capita_2020_2024": "Emenda Pix por morador entre 2020 e 2024 (R$/hab)",
+                "social_progress_z": "Avanço da cidade (vs. parecidas)",
+                "quad_label": "Resultado",
             },
         )
         fig_eff.add_hline(y=0.5, line_dash="dash", line_color="rgba(61,214,140,0.45)")
@@ -2106,13 +2154,17 @@ def render_causal_tab(settings: Settings) -> None:
         fig_eff.update_traces(
             hovertemplate=(
                 "<b>%{customdata[0]}</b><br>"
-                "Quadrante: %{customdata[5]}<br>"
+                "Situação: %{customdata[5]}<br>"
                 "Pix 2020–2024: %{customdata[1]} (%{customdata[2]})<br>"
-                "Evolução social vs. pares: %{customdata[3]} desvios<br>"
-                "Fornecedores sancionados: %{customdata[4]}<extra></extra>"
+                "Evolução frente a parecidas: %{customdata[3]} pontos<br>"
+                "Empresas punidas na cidade: %{customdata[4]}<extra></extra>"
             )
         )
         apply_cockpit_plotly_layout(fig_eff, height=370, title=None)
+        fig_eff.update_xaxes(
+            tickvals=[10, 50, 200, 1000, 5000],
+            ticktext=["R$ 10", "R$ 50", "R$ 200", "R$ 1 mil", "R$ 5 mil"],
+        )
         fig_eff.update_layout(
             legend={
                 "orientation": "h",
@@ -2127,7 +2179,7 @@ def render_causal_tab(settings: Settings) -> None:
 
         c_hi, c_lo = st.columns(2, gap="large")
         with c_hi:
-            st.markdown("**Exemplos — Alta conversão (Pix alto + avanço acima dos pares)**")
+            st.markdown("**Exemplos — Onde o Pix funcionou (recebeu bem e avançou)**")
             for idx, r in enumerate(eff.top_alta_conversao[:5]):
                 c_i, c_b = st.columns([3.2, 0.9], vertical_alignment="center")
                 with c_i:
@@ -2135,7 +2187,7 @@ def render_causal_tab(settings: Settings) -> None:
                     st.markdown(
                         f'<div class="re-city-card" style="border-left:3px solid #3DD68C;">'
                         f'<b>{html.escape(r.municipality_name)} ({html.escape(r.uf)})</b> '
-                        f'<span class="re-badge re-badge-pass">Índice {z_s}</span>'
+                        f'<span class="re-badge re-badge-pass">Avanço {z_s}</span>'
                         f'<div class="tn" style="font-size:0.76rem;color:#A6A39C;'
                         f'margin-top:0.2rem;">'
                         f"Pix: {html.escape(format_brl(r.pix_2020_2024_brl, compact=True))} "
@@ -2149,20 +2201,24 @@ def render_causal_tab(settings: Settings) -> None:
                         st.session_state["selected_uf"] = r.uf
                         st.rerun()
         with c_lo:
-            st.markdown("**Exemplos — Baixa conversão + Alerta (Pix alto + desempenho abaixo)**")
+            st.markdown("**Exemplos — Recebeu muito e não avançou (sinal de atenção)**")
             for idx, r in enumerate(eff.top_baixa_conversao[:5]):
                 c_i, c_b = st.columns([3.2, 0.9], vertical_alignment="center")
                 with c_i:
-                    z_s = f"{(r.social_progress_z or 0.0):.2f}".replace(".", ",")
+                    z_s = f"{(r.social_progress_z or 0.0):.2f}".replace(".", ",").replace("-", "−")
                     sanc_txt = (
-                        f" · {r.sanctioned_suppliers_count} sancionada(s)"
-                        if r.sanctioned_suppliers_count > 0
-                        else ""
+                        " · 1 empresa punida"
+                        if r.sanctioned_suppliers_count == 1
+                        else (
+                            f" · {r.sanctioned_suppliers_count} empresas punidas"
+                            if r.sanctioned_suppliers_count > 1
+                            else ""
+                        )
                     )
                     st.markdown(
                         f'<div class="re-city-card" style="border-left:3px solid #E05A47;">'
                         f'<b>{html.escape(r.municipality_name)} ({html.escape(r.uf)})</b> '
-                        f'<span class="re-badge re-badge-risk">Índice {z_s}</span>'
+                        f'<span class="re-badge re-badge-risk">Abaixo {z_s}</span>'
                         f'<div class="tn" style="font-size:0.76rem;color:#A6A39C;'
                         f'margin-top:0.2rem;">'
                         f"Pix: {html.escape(format_brl(r.pix_2020_2024_brl, compact=True))}"
@@ -2177,7 +2233,7 @@ def render_causal_tab(settings: Settings) -> None:
                         st.rerun()
 
     with st.expander(
-        "Ver detalhes econométricos (efeito por região/porte e eleições acirradas)",
+        "Para especialistas: ver estatísticas detalhadas (DiD, CATE e RDD)",
         expanded=False,
     ):
         st.caption(
@@ -2567,15 +2623,15 @@ def render_prescriptive_tab(
     sub_mode = st.segmented_control(
         "Decisão prescritiva",
         options=[
-            "1. Onde auditar primeiro? (MILP)",
-            "2. E se redistribuíssemos a verba? (LP)",
+            "1. Por onde começar a fiscalizar?",
+            "2. E se o dinheiro fosse melhor dividido?",
         ],
-        default="1. Onde auditar primeiro? (MILP)",
+        default="1. Por onde começar a fiscalizar?",
         label_visibility="collapsed",
         key="prescriptive_mode_seg",
     )
     if not sub_mode:
-        sub_mode = "1. Onde auditar primeiro? (MILP)"
+        sub_mode = "1. Por onde começar a fiscalizar?"
 
     if sub_mode.startswith("1."):
         raw_scenarios = _cached_audit_scenarios(
@@ -2598,8 +2654,8 @@ def render_prescriptive_tab(
             f"alto — e com 400h a cobertura chega a "
             f"{html.escape(format_brl(wide.plan.total_amount_brl, compact=True))}.</div>"
             f'<div class="re-headline-sub">'
-            f"Abaixo estão 3 propostas prontas calculadas pelo otimizador MILP (HiGHS) para "
-            f"responder rapidamente quais cidades priorizar com horas limitadas.</div></div>",
+            f"Sugestões automáticas para equipes de fiscalização com horas limitadas — "
+            f"quanto maior o desvio e o volume financeiro, maior a prioridade.</div></div>",
             unsafe_allow_html=True,
         )
 
@@ -2763,12 +2819,12 @@ def render_prescriptive_tab(
         f'<div class="re-headline-title">'
         f"Mantendo 100% do orçamento federal "
         f"({html.escape(format_brl(rec_lp.result.total_budget_brl, compact=True))}), "
-        f"realocar até 20% para cidades de menor IDEB e planos detalhados movimenta "
+        f"realocar até 20% para cidades de menor nota na educação e planos claros movimenta "
         f"{html.escape(format_brl(rec_lp.result.reallocated_budget_brl, compact=True))} "
-        f"com ganho estimado de +{rec_lp.result.expected_net_gain:.2f} — sem gastar R$ 1 extra."
-        f"</div><div class=\"re-headline-sub\">"
-        f"Compare 3 propostas prontas calculadas por programação linear (HiGHS LP) sob "
-        f"conservação exata do orçamento.</div></div>",
+        f"com ganho estimado de +{rec_lp.result.expected_net_gain:.1f} pontos — sem gastar R$ 1 "
+        'extra.</div><div class="re-headline-sub">'
+        "Simulações que mantêm exatamente o mesmo orçamento total, levando mais verba "
+        "para municípios com maior carência escolar e projetos bem detalhados.</div></div>",
         unsafe_allow_html=True,
     )
 
@@ -2780,7 +2836,7 @@ def render_prescriptive_tab(
             f'<div class="re-finding-card" style="border-top:2px solid {accent};">'
             f'<div class="re-finding-label">{html.escape(s.title + badge)}</div>'
             f'<div class="re-finding-value" style="color:{accent};">'
-            f"+{s.result.expected_net_gain:.2f} ganho</div>"
+            f"+{s.result.expected_net_gain:.1f} pts</div>"
             f'<div class="re-finding-sub">'
             f"{html.escape(format_brl(s.result.reallocated_budget_brl, compact=True))} "
             f"movidos · {format_int(s.result.gainers_count)} cidades ganham</div></div>"
@@ -2831,7 +2887,7 @@ def render_prescriptive_tab(
     k4.markdown(
         render_kpi_card(
             "Ganho social estimado",
-            f"+{res_lp.expected_net_gain:.2f}",
+            f"+{res_lp.expected_net_gain:.1f} pts",
             "Menor IDEB + planos claros, sem R$ 1 extra",
             accent="#3DD68C",
         ),
@@ -2967,9 +3023,9 @@ def render_architecture_and_models_tab(settings: Settings, dq_report: DataQualit
         f"Como o Radar Emendas funciona por trás dos panos: {arch.total_sources_count} fontes "
         f"públicas, arquitetura Medallion em DuckDB e 6 motores analíticos.</div>"
         f'<div class="re-headline-sub">'
-        f"Todo número do painel percorre um pipeline auditável — do arquivo oficial bruto "
-        f"com checksum SHA-256 até modelos estatísticos, NLP, grafos, econometria causal e "
-        f"otimização matemática.</div></div>",
+        f"Espaço técnico: mostra os 6 motores matemáticos, as fontes oficiais e os 31 testes "
+        f"automáticos de auditoria por trás do painel (do arquivo bruto SHA-256 até modelos "
+        f"estatísticos, NLP, grafos, econometria causal e otimização).</div></div>",
         unsafe_allow_html=True,
     )
 

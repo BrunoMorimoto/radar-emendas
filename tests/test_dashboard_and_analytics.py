@@ -511,7 +511,7 @@ def test_streamlit_apptest_renders_all_tabs(
     at.segmented_control(key="top_nav_tabs").set_value("Onde auditar e realocar?").run()
     assert not at.exception
     at.segmented_control(key="prescriptive_mode_seg").set_value(
-        "2. E se redistribuíssemos a verba? (LP)"
+        "2. E se o dinheiro fosse melhor dividido?"
     ).run()
     assert not at.exception
 

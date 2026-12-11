@@ -29,6 +29,10 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+AUTHOR_NAME = "Bruno Morimoto"
+AUTHOR_GITHUB_URL = "https://github.com/BrunoMorimoto/radar-emendas"
+AUTHOR_LINKEDIN_URL: str | None = "https://www.linkedin.com/in/bruno-morimoto-329844250"
+
 TABS: list[str] = [
     "Para onde vai o dinheiro?",
     "Quem recebe os contratos?",
@@ -94,9 +98,19 @@ def main() -> None:
 
     h_brand, h_search = st.columns([2.4, 1.3], gap="medium")
     with h_brand:
+        author_links = [
+            f'<a href="{html.escape(AUTHOR_GITHUB_URL)}" target="_blank" '
+            'style="color:#60A5FA;text-decoration:none;">GitHub</a>'
+        ]
+        if AUTHOR_LINKEDIN_URL:
+            author_links.append(
+                f'<a href="{html.escape(AUTHOR_LINKEDIN_URL)}" target="_blank" '
+                'style="color:#60A5FA;text-decoration:none;">LinkedIn</a>'
+            )
         st.markdown(
             '<div class="re-brand">Radar Emendas</div>'
-            '<div class="re-sub">Para onde vai o dinheiro das emendas no Brasil</div>',
+            '<div class="re-sub">Para onde vai o dinheiro das emendas no Brasil · '
+            f"Por <b>{html.escape(AUTHOR_NAME)}</b> ({' · '.join(author_links)})</div>",
             unsafe_allow_html=True,
         )
     with h_search:
@@ -219,11 +233,22 @@ def main() -> None:
         "Receber mais que cidades parecidas é um sinal para fiscalizar — "
         "não é prova de irregularidade"
     )
+    footer_links = [
+        f'<a href="{html.escape(AUTHOR_GITHUB_URL)}" target="_blank" '
+        'style="color:#60A5FA;text-decoration:none;">GitHub</a>'
+    ]
+    if AUTHOR_LINKEDIN_URL:
+        footer_links.append(
+            f'<a href="{html.escape(AUTHOR_LINKEDIN_URL)}" target="_blank" '
+            'style="color:#60A5FA;text-decoration:none;">LinkedIn</a>'
+        )
     st.markdown(
         '<div class="re-footer">'
         "<span>Fontes oficiais: Transferegov · CGU · IBGE · TSE · "
         "PNCP · Receita Federal · INEP · DATASUS · "
-        f"Base validada ({dq_report.passed_count}/{len(dq_report.checks)} checagens)</span>"
+        f"Base validada ({dq_report.passed_count}/{len(dq_report.checks)} checagens) · "
+        f"Desenvolvido por <b>{html.escape(AUTHOR_NAME)}</b> "
+        f"({' · '.join(footer_links)})</span>"
         f"<span>{html.escape(footer_note)}</span>"
         "</div>",
         unsafe_allow_html=True,

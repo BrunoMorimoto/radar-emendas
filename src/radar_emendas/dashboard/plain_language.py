@@ -339,17 +339,52 @@ def format_ym_ptbr(ym_or_date: str | None) -> str:
     return raw
 
 
+def translate_registry_names(registries: str | None) -> str:
+    """Translate raw federal sanction registry codes into plain Portuguese."""
+    if not registries:
+        return "Lista oficial do governo"
+    mapping = {
+        "TCU_INIDONEOS": "Tribunal de Contas (TCU)",
+        "CEIS_CGU": "Cadastro de Empresas Punidas (CEIS)",
+        "MTE_LISTA_SUJA": "Lista Suja do Trabalho (MTE)",
+    }
+    parts = [mapping.get(p.strip(), p.strip()) for p in str(registries).split(",") if p.strip()]
+    return " e ".join(dict.fromkeys(parts)) if parts else str(registries)
+
+
+def translate_rfb_status(status: str | None, reason: str | None = None) -> str:
+    """Translate Receita Federal status and reason into citizen-friendly Portuguese."""
+    st_clean = (status or "").strip().upper()
+    st_label = {
+        "INAPTA": "Irregular na Receita Federal",
+        "SUSPENSA": "Suspensa na Receita Federal",
+        "BAIXADA": "Encerrada na Receita Federal",
+        "ATIVA": "Ativa na Receita Federal",
+    }.get(st_clean, st_clean or "Situação na Receita")
+    r_clean = (reason or "").strip().upper()
+    reason_map = {
+        "DETERMINACAO JUDICIAL": "por decisão judicial",
+        "OMISSAO DE DECLARACOES": "por falta de declarações",
+        "INEXISTENCIA DE FATO": "empresa não localizada",
+        "INTERRUPCAO TEMPORARIA DAS ATIVIDADES": "por interrupção temporária",
+    }
+    if not r_clean:
+        return st_label
+    r_pt = reason_map.get(r_clean, r_clean.lower())
+    return f"{st_label} ({r_pt})"
+
+
 def translate_sanction_timing(status: str | None) -> tuple[str, str]:
     """Translate temporal overlap slug into clear PT-BR label and badge class."""
     key = (status or "").strip()
     mapping: dict[str, tuple[str, str]] = {
-        "during_active_sanction": ("Pago durante inidoneidade oficial", "re-badge-risk"),
-        "paid_while_listed_in_ceis": ("Pago enquanto constava no CEIS", "re-badge-risk"),
-        "sanctioned_after_payment": ("Sancionada após os repasses", "re-badge-warn"),
-        "after_sanction_ended": ("Pago após término da pena", "re-badge-warn"),
-        "date_unspecified": ("Listado no CEIS (data inicial não informada)", "re-badge-warn"),
+        "during_active_sanction": ("Paga mesmo proibida de contratar", "re-badge-risk"),
+        "paid_while_listed_in_ceis": ("Paga enquanto constava punida", "re-badge-risk"),
+        "sanctioned_after_payment": ("Punida após receber os repasses", "re-badge-warn"),
+        "after_sanction_ended": ("Paga após o fim da punição", "re-badge-warn"),
+        "date_unspecified": ("Consta punida (sem data inicial no espelho)", "re-badge-warn"),
     }
-    return mapping.get(key, ("Sanção oficial registrada", "re-badge-warn"))
+    return mapping.get(key, ("Punição oficial registrada", "re-badge-warn"))
 
 
 def translate_idhm_tier(tier: str | None) -> str:
@@ -376,23 +411,23 @@ def build_suppliers_headline(
         sanctions.paid_during_tcu_count > 0 or sanctions.paid_while_listed_ceis_count > 0
     ):
         active_brl = sanctions.amount_during_sanction_brl + sanctions.amount_while_listed_ceis_brl
+        active_cnt = sanctions.paid_during_tcu_count + sanctions.paid_while_listed_ceis_count
         cov_pct_str = (
             _ptbr_decimal(coverage.coverage_pct, 1)
             if coverage is not None and coverage.coverage_pct > 0.0
             else "80,3"
         )
         headline = (
-            f"{_ptbr_int(sanctions.paid_while_listed_ceis_count)} empresas receberam "
-            f"{_compact_brl(active_brl)} após já constarem no CEIS e "
-            f"{_ptbr_int(sanctions.paid_during_tcu_count)} foram pagas durante inidoneidade do TCU "
-            f"— além de {_ptbr_int(with_camp)} ligadas a campanhas de 2022."
+            f"{_ptbr_int(active_cnt)} empresas receberam {_compact_brl(active_brl)} mesmo já "
+            f"constando punidas no governo ou proibidas pelo Tribunal de Contas — além de "
+            f"{_ptbr_int(with_camp)} ligadas a campanhas de 2022."
         )
         subheadline = (
-            f"Cruzamento pelo mês real do pagamento (payment_year_month) sobre as "
-            f"{_ptbr_int(n_sup)} maiores empresas ({cov_pct_str}% da verba a CNPJs privados — "
-            f"{_compact_brl(total_brl)}). No total histórico, "
-            f"{_ptbr_int(sanctions.sanctioned_cnpjs_count)} fornecedores privados sancionados "
-            f"somaram {_compact_brl(sanctions.total_received_brl)}."
+            f"Analisamos as {_ptbr_int(n_sup)} maiores empresas privadas ({cov_pct_str}% de toda a "
+            f"verba paga a empresas — {_compact_brl(total_brl)}), conferindo o mês real em que o "
+            f"dinheiro saiu da conta pública. No histórico completo, "
+            f"{_ptbr_int(sanctions.sanctioned_cnpjs_count)} empresas punidas somaram "
+            f"{_compact_brl(sanctions.total_received_brl)}."
         )
     elif coverage is not None and coverage.total_private_brl > 0.0 and coverage.coverage_pct > 0.0:
         cov_pct_str = _ptbr_decimal(coverage.coverage_pct, 1)
@@ -458,8 +493,12 @@ def summarize_causal_outcome(
 
     sign = "+" if target.estimate >= 0 else ""
     est_txt = f"{sign}{_ptbr_decimal(target.estimate, 3)}"
-    p_txt = _ptbr_decimal(target.p_value, 3)
-    detail = f"Diferença {est_txt} (p={p_txt}) · {_ptbr_int(target.n_units)} cidades"
+    if target.p_value >= 0.05:
+        detail = (
+            f"Sem mudança real frente a cidades parecidas · {_ptbr_int(target.n_units)} cidades"
+        )
+    else:
+        detail = f"Diferença estimada {est_txt} · {_ptbr_int(target.n_units)} cidades"
     return {
         "label": _CAUSAL_OUTCOME_SHORT_PTBR.get(outcome_col, outcome_col),
         "verdict": verdict,
