@@ -15,11 +15,6 @@ from radar_emendas.analytics.metrics import (
     get_project_status,
 )
 from radar_emendas.config import Settings
-from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
-from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
-from radar_emendas.features.pipeline_wave3 import run_wave3_graph_pipeline
-from radar_emendas.features.pipeline_wave4 import run_wave4_causal_pipeline
-from radar_emendas.features.pipeline_wave5 import run_wave5_investigation_pipeline
 from radar_emendas.ingestion import (
     CGUConnector,
     IBGEConnector,
@@ -445,6 +440,8 @@ def score(
     ),
 ) -> None:
     """Materialize Wave 1 feature store, electoral disconnect, and atypicality scores."""
+    from radar_emendas.features.pipeline import run_wave1_scoring_pipeline
+
     settings = Settings()
     configure_logging(settings.log_level)
     counts = run_wave1_scoring_pipeline(settings, use_shap=not no_shap)
@@ -459,6 +456,8 @@ def build_wave2(
     ),
 ) -> None:
     """Run Wave 2 Staging, DuckDB Marts, and NLP workplan/PNCP scoring pipelines."""
+    from radar_emendas.features.pipeline_wave2 import run_wave2_nlp_pipeline
+
     settings = Settings()
     configure_logging(settings.log_level)
     fiscal_years = None if years.strip().lower() == "all" else _parse_int_csv(years)
@@ -477,6 +476,8 @@ def build_wave2(
 @app.command("build-wave3")
 def build_wave3() -> None:
     """Run Wave 3 Staging, DuckDB Marts, igraph network metrics, and all-CNAE alignment."""
+    from radar_emendas.features.pipeline_wave3 import run_wave3_graph_pipeline
+
     settings = Settings()
     configure_logging(settings.log_level)
     staging_counts = run_wave3_staging_pipeline(settings)
@@ -494,6 +495,8 @@ def build_wave3() -> None:
 @app.command("build-wave4")
 def build_wave4() -> None:
     """Run Wave 4 Staging, DuckDB Marts, causal inference (DiD/CATE), and simulation."""
+    from radar_emendas.features.pipeline_wave4 import run_wave4_causal_pipeline
+
     settings = Settings()
     configure_logging(settings.log_level)
     staging_counts = run_wave4_staging_pipeline(settings)
@@ -511,6 +514,8 @@ def build_wave4() -> None:
 @app.command("build-wave5")
 def build_wave5() -> None:
     """Run Wave 5A Sanctions, RFB/QSA Red Flags, and Municipal Efficiency Matrix pipeline."""
+    from radar_emendas.features.pipeline_wave5 import run_wave5_investigation_pipeline
+
     settings = Settings()
     configure_logging(settings.log_level)
     result = run_wave5_investigation_pipeline(settings)
