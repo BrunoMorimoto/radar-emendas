@@ -599,6 +599,17 @@ def export_snapshot() -> None:
     typer.echo(summary.model_dump_json(indent=2))
 
 
+@app.command("refresh-web")
+def refresh_web() -> None:
+    """Refresh volatile public sources (sanctions, OSINT, legislature) on the web snapshot."""
+    from radar_emendas.processing.refresh_cloud import refresh_published_snapshot
+
+    settings = Settings()
+    configure_logging(settings.log_level)
+    summary = refresh_published_snapshot(settings)
+    typer.echo(summary.model_dump_json(indent=2))
+
+
 @app.command("dashboard")
 def dashboard() -> None:
     """Launch the local Streamlit investigative dashboard."""

@@ -32,13 +32,13 @@ Todas as métricas abaixo foram materializadas diretamente de **fontes públicas
 
 ## Painel Interativo (5 Abas)
 
-O cockpit em Streamlit ([streamlit_app.py](streamlit_app.py) / [app.py](src/radar_emendas/dashboard/app.py)) consome exclusivamente a camada de serviços desacoplada em Pydantic (`analytics/`) — mantendo todo o SQL fora do código de interface e operando também em modo nuvem com snapshot web read-only (`data/published/radar_emendas_web.duckdb`, `42,01 MB`, `24` tabelas).
+O cockpit em Streamlit ([streamlit_app.py](streamlit_app.py) / [app.py](src/radar_emendas/dashboard/app.py)) foi modularizado em [`src/radar_emendas/dashboard/tabs/`](src/radar_emendas/dashboard/tabs/) (um módulo por aba + painel do parlamentar, mantendo `views.py` como fachada de compatibilidade) e consome exclusivamente a camada de serviços desacoplada em Pydantic (`analytics/`), mantendo todo o SQL fora do código de interface e operando também em modo nuvem com snapshot web read-only (`data/published/radar_emendas_web.duckdb`, `42,26 MB`, `25` tabelas).
 
-1. **Para onde vai o dinheiro?** — Vitrine interativa com **4 casos em destaque** (cruzando cronologia de sanções, alertas societários e eficiência municipal), mapa coroplético nacional clicável por UF e município, dossiê completo da cidade (com selo de eficiência e menções OSINT) e explosão das Emendas Pix desde 2020.
+1. **Para onde vai o dinheiro?** — Vitrine interativa com **4 casos em destaque** (cruzando cronologia de sanções, alertas societários e eficiência municipal), mapa coroplético nacional clicável por UF e município, dossiê completo da cidade (com selo de eficiência, menções OSINT e botões para abrir o **Dossiê do Parlamentar** fechando o triângulo **Cidade ↔ Fornecedor ↔ Parlamentar**), busca global unificada e explosão das Emendas Pix desde 2020.
 2. **Quem recebe os contratos?** — Painel unificado com cronologia real (**Antes / Durante vs. Pós-pagamento**), explicação do **ponto cego das Emendas Pix** no dado federal, filtro rápido `"Pago já sancionado"`, cobertura de **80,31%** do volume privado enriquecido na Receita Federal, linha do tempo individual do fornecedor, **9 alertas da literatura**, vínculos TSE de 2022 e clipping OSINT.
 3. **O dinheiro melhora a cidade?** — Avaliação causal de **6 indicadores oficiais** (IDEB Anos Iniciais/Finais, Mortalidade Infantil DATASUS, Riqueza por habitante/PIB IBGE, Emprego Formal e Salário Médio CEMPRE), **Matriz de Eficiência Estratificada** (*Onde o Pix funcionou vs. Onde virou alerta*), gráficos Event-Study/CATE/RDD e exemplos contrastantes clicáveis.
 4. **Onde auditar e realocar?** — `3` propostas prontas de auditoria (**MILP** com restrição de horas e cotas regionais), `3` propostas prontas de realocação orçamentária contrafactual (**LP** com conservação exata do orçamento) e simulador interativo personalizado.
-5. **Bastidores & Auditoria** — Diagrama Sankey interativo do pipeline Medallion, explicação visual dos **6 motores analíticos**, auditoria completa dos **31 controles automatizados** e limitações metodológicas.
+5. **Bastidores & Auditoria** — Diagrama Sankey interativo do pipeline Medallion, explicação visual dos **6 motores analíticos**, **Validação Empírica (Lift)** (`Top 10%` vs. taxa base: **1,78×** para municípios com fornecedor sancionado, **2,39×** para `baixa_conversao_alerta` e **1,30×** para PageRank vs. pagos já sancionados), auditoria completa dos **31 controles automatizados** e limitações metodológicas.
 
 | Panorama Nacional & Achados | Rede de Fornecedores & Campanhas |
 |---|---|
@@ -67,7 +67,7 @@ flowchart LR
         ST["staging/ (Parquet tipado, IBGE 7 dígitos, CNPJ 14 dígitos)"]
         MA["marts/ (dim_* e fct_*)"]
         FE["features/ (scores ML, NLP, grafos, causal, LP e Onda 5)"]
-        PUB["published/ (snapshot web 42,01 MB, 24 tabelas + GeoJSON)"]
+        PUB["published/ (snapshot web 42,26 MB, 25 tabelas + GeoJSON)"]
         R --> ST --> MA --> FE --> PUB
     end
 
@@ -138,14 +138,21 @@ uv run radar-emendas api --port 8000
 # 5. Validar os 31 controles automatizados de qualidade
 uv run radar-emendas validate --strict
 
-# 6. Executar suíte de testes (52 testes) e linter
+# 6. Executar suíte de testes (57 testes) e linter
 uv run pytest -v
 uv run ruff check
+
+# 7. Atualizar mensalmente o snapshot web (sanções, OSINT e parlamentares) de forma atômica
+uv run radar-emendas refresh-web
 ```
+
+### Atualização Mensal Gratuita (GitHub Actions)
+
+O repositório inclui o motor atômico [`refresh_cloud.py`](src/radar_emendas/processing/refresh_cloud.py) (comando `uv run radar-emendas refresh-web`) e o template pronto em [`docs/workflows/monthly_refresh.yml`](docs/workflows/monthly_refresh.yml) (`cron: "0 9 5 * *"`, todo dia 5 às 06:00 BRT, além de execução manual `workflow_dispatch`). Ele atualiza sanções oficiais (OpenSanctions BR), clipping OSINT (Google News RSS) e cadastro de parlamentares (Câmara/Senado) em cópia temporária, valida integridade e teto de `80 MB`, move atomicamente para `data/published/radar_emendas_web.duckdb` e exibe a data `Atualizado em DD/MM/AAAA` no rodapé do painel.
 
 ### Publicação no Streamlit Community Cloud
 
-O repositório já inclui o ponto de entrada [streamlit_app.py](streamlit_app.py), dependências enxutas em [requirements.txt](requirements.txt), tema em [.streamlit/config.toml](.streamlit/config.toml) e snapshot publicado (`42,01 MB`, `24` tabelas) + malhas GeoJSON em `data/published/`:
+O repositório já inclui o ponto de entrada [streamlit_app.py](streamlit_app.py), dependências enxutas em [requirements.txt](requirements.txt), tema em [.streamlit/config.toml](.streamlit/config.toml) e snapshot publicado (`42,26 MB`, `25` tabelas, incl. `marts.dim_parliamentarians`) + malhas GeoJSON em `data/published/`:
 
 - **Repository:** `BrunoMorimoto/radar-emendas`
 - **Branch:** `main`

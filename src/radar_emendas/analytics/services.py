@@ -3113,10 +3113,16 @@ def _humanize_spotlight_summary(raw_summary: str) -> str:
         ("beneficiária(s)", "empresas"),
         ("Dependência de parlamentar único (>= R$ 2 mi)", "Só 1 parlamentar enviou (>= R$ 2 mi)"),
         ("raízes de CNPJ", "outras empresas"),
+        ("Empresa aberta há", "Aberta há"),
     )
     for src, dst in replacements:
         txt = txt.replace(src, dst)
-    return txt
+    parts = [part.strip() for part in txt.split(" · ") if part.strip()]
+    if len(parts) > 2:
+        extra = len(parts) - 2
+        suffix = f"(+{extra} sinal no dossiê)" if extra == 1 else f"(+{extra} sinais no dossiê)"
+        return f"{parts[0]} · {parts[1]} {suffix}"
+    return " · ".join(parts)
 
 
 def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
@@ -3153,9 +3159,9 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             brl = float(r[3] or 0.0)
             t_status = str(r[6] or "")
             tag = (
-                "Empresa Punida · Paga Mesmo Assim"
+                "Paga Mesmo Punida"
                 if t_status in {"during_active_sanction", "paid_while_listed_in_ceis"}
-                else "Empresa Punida · Receita/Governo"
+                else "Empresa Punida"
             )
             cases.append(
                 SpotlightCaseCard(
@@ -3237,7 +3243,7 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             cases.append(
                 SpotlightCaseCard(
                     case_key="spotlight_low_eff",
-                    tag="Recebeu Muito e Não Avançou",
+                    tag="Alto Pix · Baixo Avanço",
                     accent="#F59E0B",
                     title=f"{r[1]} ({r[2]})",
                     metric_highlight="Ficou para trás",
@@ -3287,3 +3293,645 @@ def get_spotlight_cases(settings: Settings) -> list[SpotlightCaseCard]:
             break
 
     return cases
+
+
+class TopParliamentarianRow(BaseModel):
+    """Ranked individual parliamentarian summary for quick discovery on Tab 1."""
+
+    author_name_norm: str
+    display_name: str
+    chamber: str | None = None
+    party: str | None = None
+    uf: str | None = None
+    total_brl: float = 0.0
+    municipalities_count: int = 0
+    zero_vote_brl: float = 0.0
+
+
+def get_top_parliamentarians(
+    settings: Settings,
+    *,
+    fiscal_year: int | None = None,
+    uf: str | None = None,
+    limit: int = 6,
+) -> list[TopParliamentarianRow]:
+    """Return top individual parliamentarians by tracked amendment volume."""
+    if not _has_table(settings, "features", "author_electoral_disconnect"):
+        return []
+
+    has_dim_parl = _has_table(settings, "marts", "dim_parliamentarians")
+    where_parts = ["COALESCE(d.author_type, 'individual') = 'individual'"]
+    params: list[Any] = []
+    if fiscal_year is not None:
+        where_parts.append("d.fiscal_year = ?")
+        params.append(int(fiscal_year))
+    if uf:
+        where_parts.append("UPPER(d.uf) = ?")
+        params.append(str(uf).strip().upper())
+
+    where_sql = " AND ".join(where_parts)
+    params.append(max(1, int(limit)))
+
+    if has_dim_parl:
+        query = f"""
+            WITH parl_dim AS (
+                SELECT
+                    UPPER(TRIM(name_norm)) AS key_norm,
+                    ANY_VALUE(COALESCE(name, full_name)) AS display_name,
+                    ANY_VALUE(chamber) AS chamber,
+                    ANY_VALUE(party) AS party,
+                    ANY_VALUE(uf) AS uf
+                FROM marts.dim_parliamentarians
+                WHERE name_norm IS NOT NULL AND TRIM(name_norm) <> ''
+                GROUP BY UPPER(TRIM(name_norm))
+            )
+            SELECT
+                UPPER(TRIM(d.author_name_norm)) AS author_key,
+                COALESCE(p.display_name, UPPER(TRIM(d.author_name_norm))) AS display_name,
+                p.chamber,
+                p.party,
+                p.uf,
+                COALESCE(SUM(d.amount_brl), 0.0) AS total_brl,
+                COUNT(DISTINCT d.ibge_code) AS munis_count,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(d.zero_vote_municipality, FALSE)
+                            THEN d.amount_brl ELSE 0.0
+                        END
+                    ),
+                    0.0
+                ) AS zero_vote_brl
+            FROM features.author_electoral_disconnect AS d
+            LEFT JOIN parl_dim AS p
+                ON UPPER(TRIM(d.author_name_norm)) = p.key_norm
+            WHERE {where_sql}
+            GROUP BY author_key, display_name, p.chamber, p.party, p.uf
+            ORDER BY total_brl DESC
+            LIMIT ?
+        """
+    else:
+        query = f"""
+            SELECT
+                UPPER(TRIM(d.author_name_norm)) AS author_key,
+                UPPER(TRIM(d.author_name_norm)) AS display_name,
+                NULL AS chamber,
+                NULL AS party,
+                NULL AS uf,
+                COALESCE(SUM(d.amount_brl), 0.0) AS total_brl,
+                COUNT(DISTINCT d.ibge_code) AS munis_count,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(d.zero_vote_municipality, FALSE)
+                            THEN d.amount_brl ELSE 0.0
+                        END
+                    ),
+                    0.0
+                ) AS zero_vote_brl
+            FROM features.author_electoral_disconnect AS d
+            WHERE {where_sql}
+            GROUP BY author_key
+            ORDER BY total_brl DESC
+            LIMIT ?
+        """
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        rows = conn.execute(query, params).fetchall()
+
+    results: list[TopParliamentarianRow] = []
+    for r in rows:
+        key = str(r[0])
+        raw_disp = str(r[1] or key)
+        disp = raw_disp.title() if raw_disp.isupper() else raw_disp
+        results.append(
+            TopParliamentarianRow(
+                author_name_norm=key,
+                display_name=disp,
+                chamber=str(r[2]) if r[2] is not None else None,
+                party=str(r[3]) if r[3] is not None else None,
+                uf=str(r[4]) if r[4] is not None else None,
+                total_brl=float(r[5] or 0.0),
+                municipalities_count=int(r[6] or 0),
+                zero_vote_brl=float(r[7] or 0.0),
+            )
+        )
+    return results
+
+
+class ParliamentarianCityRow(BaseModel):
+    """Municipality funded by a parliamentarian with voting and efficiency context."""
+
+    ibge_code: str
+    municipality_name: str
+    uf: str
+    total_brl: float
+    amendment_count: int = 0
+    votes: int | None = None
+    zero_vote_municipality: bool = False
+    efficiency_quadrant: str | None = None
+
+
+class ParliamentarianSupplierRow(BaseModel):
+    """Private supplier linked to a parliamentarian via federal amendment payments."""
+
+    cnpj: str
+    razao_social: str | None = None
+    uf: str | None = None
+    total_brl: float
+    has_official_sanction: bool = False
+    sanction_registries: str | None = None
+    red_flags_count: int = 0
+
+
+class ParliamentarianDossier(BaseModel):
+    """Complete analytical dossier closing the City <-> Supplier <-> Parliamentarian triangle."""
+
+    author_name_norm: str
+    display_name: str
+    chamber: str | None = None
+    party: str | None = None
+    uf: str | None = None
+    author_type: str = "individual"
+    total_sent_brl: float = 0.0
+    municipalities_count: int = 0
+    zero_vote_brl: float = 0.0
+    zero_vote_share_pct: float = 0.0
+    zero_vote_cities_count: int = 0
+    mean_workplan_vagueness: float | None = None
+    sanctioned_suppliers_count: int = 0
+    sanctioned_payments_brl: float = 0.0
+    top_cities: list[ParliamentarianCityRow] = Field(default_factory=list)
+    top_suppliers: list[ParliamentarianSupplierRow] = Field(default_factory=list)
+    sanctioned_payments_sample: list[ParliamentarianSupplierRow] = Field(default_factory=list)
+    methodological_disclaimer: str = METHODOLOGICAL_DISCLAIMER
+
+
+class ModelBacktestMetric(BaseModel):
+    """Empirical lift metric evaluating how well unsupervised scores concentrate alerts."""
+
+    model_label: str
+    target_label: str
+    top_bucket_label: str
+    top_rate_pct: float
+    base_rate_pct: float
+    lift_multiple: float
+    top_n: int
+    base_n: int
+    interpretation_ptbr: str
+
+
+class ModelBacktestSummary(BaseModel):
+    """Collection of empirical out-of-label Lift validations for Tab 5."""
+
+    metrics: list[ModelBacktestMetric] = Field(default_factory=list)
+    methodological_note: str = (
+        "Os modelos de atipicidade e rede são não-supervisionados (não usam sanções no treino). "
+        "O Lift compara a taxa de alertas no Top 10% do ranking contra a média de toda a base."
+    )
+
+
+def get_parliamentarian_dossier(
+    settings: Settings, author_name_norm: str
+) -> ParliamentarianDossier | None:
+    """Assemble funding, zero-vote disconnect, cities, suppliers, and sanctions for an author."""
+    norm_key = str(author_name_norm or "").strip().upper()
+    if not norm_key or not _has_table(settings, "features", "author_electoral_disconnect"):
+        return None
+
+    has_dim_parl = _has_table(settings, "marts", "dim_parliamentarians")
+    has_eff = _has_table(settings, "features", "municipality_efficiency_matrix")
+    has_risk = _has_table(settings, "features", "municipality_risk_profile")
+    has_edges = _has_table(settings, "features", "network_edges")
+    has_sup_net = _has_table(settings, "features", "supplier_network_risk")
+    has_flags = _has_table(settings, "features", "supplier_corporate_flags")
+    has_sanc_pay = _has_table(settings, "marts", "fct_sanctioned_amendment_payments")
+
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        agg_rows = conn.execute(
+            """
+            SELECT
+                ANY_VALUE(author_type),
+                COALESCE(SUM(amount_brl), 0.0),
+                COUNT(DISTINCT ibge_code),
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(zero_vote_municipality, FALSE)
+                            THEN amount_brl ELSE 0.0
+                        END
+                    ),
+                    0.0
+                ),
+                COUNT(DISTINCT CASE WHEN COALESCE(zero_vote_municipality, FALSE) THEN ibge_code END)
+            FROM features.author_electoral_disconnect
+            WHERE UPPER(TRIM(author_name_norm)) = ?
+            """,
+            [norm_key],
+        ).fetchall()
+        if not agg_rows or float(agg_rows[0][1] or 0.0) <= 0.0:
+            return None
+
+        author_type = str(agg_rows[0][0] or "individual")
+        total_sent = float(agg_rows[0][1] or 0.0)
+        munis_count = int(agg_rows[0][2] or 0)
+        zv_brl = float(agg_rows[0][3] or 0.0)
+        zv_cities = int(agg_rows[0][4] or 0)
+        zv_pct = round(100.0 * zv_brl / total_sent, 1) if total_sent > 0.0 else 0.0
+
+        display_name = norm_key.title()
+        chamber: str | None = None
+        party: str | None = None
+        uf: str | None = None
+        if has_dim_parl:
+            p_rows = conn.execute(
+                """
+                SELECT name, full_name, chamber, party, uf
+                FROM marts.dim_parliamentarians
+                WHERE UPPER(TRIM(name_norm)) = ?
+                LIMIT 1
+                """,
+                [norm_key],
+            ).fetchall()
+            if p_rows:
+                display_name = str(p_rows[0][0] or p_rows[0][1] or display_name)
+                chamber = str(p_rows[0][2]) if p_rows[0][2] is not None else None
+                party = str(p_rows[0][3]) if p_rows[0][3] is not None else None
+                uf = str(p_rows[0][4]) if p_rows[0][4] is not None else None
+
+        eff_join = (
+            "LEFT JOIN features.municipality_efficiency_matrix AS e ON c.ibge_code = e.ibge_code"
+            if has_eff
+            else ""
+        )
+        eff_col = "e.efficiency_quadrant" if has_eff else "CAST(NULL AS VARCHAR)"
+        city_rows = conn.execute(
+            f"""
+            WITH c AS (
+                SELECT
+                    ibge_code,
+                    ANY_VALUE(municipality_name) AS municipality_name,
+                    ANY_VALUE(uf) AS uf,
+                    COALESCE(SUM(amount_brl), 0.0) AS total_brl,
+                    COALESCE(SUM(amendment_count), 0) AS amendment_count,
+                    MAX(municipality_votes) AS votes,
+                    BOOL_OR(COALESCE(zero_vote_municipality, FALSE)) AS zero_vote
+                FROM features.author_electoral_disconnect
+                WHERE UPPER(TRIM(author_name_norm)) = ?
+                GROUP BY ibge_code
+            )
+            SELECT
+                c.ibge_code, c.municipality_name, c.uf, c.total_brl,
+                c.amendment_count, c.votes, c.zero_vote, {eff_col}
+            FROM c
+            {eff_join}
+            ORDER BY c.total_brl DESC
+            LIMIT 20
+            """,
+            [norm_key],
+        ).fetchall()
+        top_cities = [
+            ParliamentarianCityRow(
+                ibge_code=str(r[0]),
+                municipality_name=str(r[1]),
+                uf=str(r[2]),
+                total_brl=float(r[3] or 0.0),
+                amendment_count=int(r[4] or 0),
+                votes=int(r[5]) if r[5] is not None else None,
+                zero_vote_municipality=bool(r[6]),
+                efficiency_quadrant=str(r[7]) if r[7] is not None else None,
+            )
+            for r in city_rows
+        ]
+        if uf is None and top_cities:
+            uf = top_cities[0].uf
+
+        mean_vagueness: float | None = None
+        if has_risk:
+            v_row = conn.execute(
+                """
+                WITH funded AS (
+                    SELECT DISTINCT ibge_code
+                    FROM features.author_electoral_disconnect
+                    WHERE UPPER(TRIM(author_name_norm)) = ?
+                )
+                SELECT AVG(r.mean_vagueness_index)
+                FROM features.municipality_risk_profile AS r
+                INNER JOIN funded AS f ON r.ibge_code = f.ibge_code
+                WHERE r.mean_vagueness_index IS NOT NULL
+                """,
+                [norm_key],
+            ).fetchone()
+            if v_row and v_row[0] is not None:
+                mean_vagueness = round(float(v_row[0]), 1)
+
+        top_suppliers: list[ParliamentarianSupplierRow] = []
+        if has_edges and has_sup_net:
+            parl_node = f"PARL:{norm_key}"
+            flags_join = (
+                "LEFT JOIN features.supplier_corporate_flags AS f ON f.cnpj = s.cnpj"
+                if has_flags
+                else ""
+            )
+            f_cols = (
+                "COALESCE(f.has_official_sanction, FALSE), f.sanction_registries, "
+                "COALESCE(f.red_flags_count, 0)"
+                if has_flags
+                else "FALSE, CAST(NULL AS VARCHAR), 0"
+            )
+            sup_rows = conn.execute(
+                f"""
+                SELECT
+                    REPLACE(e.target_id, 'CNPJ:', '') AS cnpj,
+                    ANY_VALUE(s.razao_social),
+                    ANY_VALUE(s.uf),
+                    COALESCE(SUM(e.weight_brl), 0.0) AS total_brl,
+                    {f_cols}
+                FROM features.network_edges AS e
+                LEFT JOIN features.supplier_network_risk AS s
+                    ON s.cnpj = REPLACE(e.target_id, 'CNPJ:', '')
+                {flags_join}
+                WHERE e.source_id = ? AND e.target_id LIKE 'CNPJ:%'
+                GROUP BY 1, f.has_official_sanction, f.sanction_registries, f.red_flags_count
+                ORDER BY total_brl DESC
+                LIMIT 15
+                """,
+                [parl_node],
+            ).fetchall()
+            top_suppliers = [
+                ParliamentarianSupplierRow(
+                    cnpj=str(r[0]),
+                    razao_social=str(r[1]) if r[1] is not None else None,
+                    uf=str(r[2]) if r[2] is not None else None,
+                    total_brl=float(r[3] or 0.0),
+                    has_official_sanction=bool(r[4]),
+                    sanction_registries=str(r[5]) if r[5] is not None else None,
+                    red_flags_count=int(r[6] or 0),
+                )
+                for r in sup_rows
+            ]
+
+        sanc_cnt = 0
+        sanc_brl = 0.0
+        sanc_sample: list[ParliamentarianSupplierRow] = []
+        if has_sanc_pay:
+            s_agg = conn.execute(
+                """
+                WITH dedup AS (
+                    SELECT
+                        cnpj,
+                        fiscal_year,
+                        ibge_code,
+                        MAX(amount_received_brl) AS amt,
+                        ANY_VALUE(entity_name) AS name,
+                        ANY_VALUE(uf) AS uf,
+                        STRING_AGG(DISTINCT registry, ', ') AS regs
+                    FROM marts.fct_sanctioned_amendment_payments
+                    WHERE UPPER(TRIM(author_name_norm)) = ?
+                    GROUP BY cnpj, fiscal_year, ibge_code
+                )
+                SELECT
+                    COUNT(DISTINCT cnpj),
+                    COALESCE(SUM(amt), 0.0)
+                FROM dedup
+                """,
+                [norm_key],
+            ).fetchone()
+            if s_agg:
+                sanc_cnt = int(s_agg[0] or 0)
+                sanc_brl = float(s_agg[1] or 0.0)
+
+            s_rows = conn.execute(
+                """
+                WITH dedup AS (
+                    SELECT
+                        cnpj,
+                        fiscal_year,
+                        ibge_code,
+                        MAX(amount_received_brl) AS amt,
+                        ANY_VALUE(entity_name) AS name,
+                        ANY_VALUE(uf) AS uf,
+                        STRING_AGG(DISTINCT registry, ', ') AS regs
+                    FROM marts.fct_sanctioned_amendment_payments
+                    WHERE UPPER(TRIM(author_name_norm)) = ?
+                    GROUP BY cnpj, fiscal_year, ibge_code
+                )
+                SELECT
+                    cnpj,
+                    ANY_VALUE(name),
+                    ANY_VALUE(uf),
+                    COALESCE(SUM(amt), 0.0) AS total_brl,
+                    STRING_AGG(DISTINCT regs, ', ')
+                FROM dedup
+                GROUP BY cnpj
+                ORDER BY total_brl DESC
+                LIMIT 10
+                """,
+                [norm_key],
+            ).fetchall()
+            sanc_sample = [
+                ParliamentarianSupplierRow(
+                    cnpj=str(r[0]),
+                    razao_social=str(r[1]) if r[1] is not None else None,
+                    uf=str(r[2]) if r[2] is not None else None,
+                    total_brl=float(r[3] or 0.0),
+                    has_official_sanction=True,
+                    sanction_registries=str(r[4]) if r[4] is not None else None,
+                )
+                for r in s_rows
+            ]
+
+    return ParliamentarianDossier(
+        author_name_norm=norm_key,
+        display_name=display_name,
+        chamber=chamber,
+        party=party,
+        uf=uf,
+        author_type=author_type,
+        total_sent_brl=round(total_sent, 2),
+        municipalities_count=munis_count,
+        zero_vote_brl=round(zv_brl, 2),
+        zero_vote_share_pct=zv_pct,
+        zero_vote_cities_count=zv_cities,
+        mean_workplan_vagueness=mean_vagueness,
+        sanctioned_suppliers_count=sanc_cnt,
+        sanctioned_payments_brl=round(sanc_brl, 2),
+        top_cities=top_cities,
+        top_suppliers=top_suppliers,
+        sanctioned_payments_sample=sanc_sample,
+    )
+
+
+def get_model_backtest_lift(settings: Settings) -> ModelBacktestSummary:
+    """Compute empirical out-of-label Lift comparing Top 10% risk scores against base rates."""
+    metrics: list[ModelBacktestMetric] = []
+    manager = DuckDBManager(settings.duckdb_path)
+
+    with manager.connect(read_only=True) as conn:
+        if _has_table(settings, "features", "municipality_efficiency_matrix"):
+            m_row = conn.execute(
+                """
+                WITH ranked AS (
+                    SELECT
+                        max_atypicality_score,
+                        CASE WHEN sanctioned_suppliers_count > 0 THEN 1.0 ELSE 0.0 END AS has_sanc,
+                        CASE
+                            WHEN efficiency_quadrant = 'baixa_conversao_alerta' THEN 1.0 ELSE 0.0
+                        END AS is_low_eff,
+                        NTILE(10) OVER (ORDER BY max_atypicality_score DESC) AS decile_atyp
+                    FROM features.municipality_efficiency_matrix
+                    WHERE max_atypicality_score IS NOT NULL
+                )
+                SELECT
+                    COUNT(*) FILTER (WHERE decile_atyp = 1),
+                    COUNT(*),
+                    AVG(has_sanc) FILTER (WHERE decile_atyp = 1),
+                    AVG(has_sanc),
+                    AVG(is_low_eff) FILTER (WHERE decile_atyp = 1),
+                    AVG(is_low_eff)
+                FROM ranked
+                """
+            ).fetchone()
+            if m_row and int(m_row[1] or 0) > 0:
+                top_n, base_n = int(m_row[0] or 0), int(m_row[1] or 0)
+                s_top = float(m_row[2] or 0.0) * 100.0
+                s_base = float(m_row[3] or 0.0) * 100.0
+                if s_base > 0.0:
+                    lift_s = round(s_top / s_base, 2)
+                    metrics.append(
+                        ModelBacktestMetric(
+                            model_label="Atipicidade Municipal",
+                            target_label="Cidades c/ fornecedor punido",
+                            top_bucket_label="Top 10% score",
+                            top_rate_pct=round(s_top, 1),
+                            base_rate_pct=round(s_base, 1),
+                            lift_multiple=lift_s,
+                            top_n=top_n,
+                            base_n=base_n,
+                            interpretation_ptbr=(
+                                f"O Top 10% concentra {lift_s:.2f}× mais cidades com fornecedores "
+                                "sancionados do que uma escolha aleatória."
+                            ).replace(".", ","),
+                        )
+                    )
+                l_top = float(m_row[4] or 0.0) * 100.0
+                l_base = float(m_row[5] or 0.0) * 100.0
+                if l_base > 0.0:
+                    lift_l = round(l_top / l_base, 2)
+                    metrics.append(
+                        ModelBacktestMetric(
+                            model_label="Atipicidade Municipal",
+                            target_label="Baixa conversão social",
+                            top_bucket_label="Top 10% score",
+                            top_rate_pct=round(l_top, 1),
+                            base_rate_pct=round(l_base, 1),
+                            lift_multiple=lift_l,
+                            top_n=top_n,
+                            base_n=base_n,
+                            interpretation_ptbr=(
+                                f"O Top 10% concentra {lift_l:.2f}× mais cidades que receberam "
+                                "muito Pix sem avançar frente aos pares."
+                            ).replace(".", ","),
+                        )
+                    )
+
+        if _has_table(settings, "features", "supplier_network_risk") and _has_table(
+            settings, "features", "supplier_corporate_flags"
+        ):
+            s_row = conn.execute(
+                """
+                WITH ranked AS (
+                    SELECT
+                        s.pagerank,
+                        CASE
+                            WHEN COALESCE(
+                                f.worst_sanction_temporal_status IN (
+                                    'during_active_sanction',
+                                    'paid_while_listed_in_ceis'
+                                ),
+                                FALSE
+                            )
+                            THEN 1.0 ELSE 0.0
+                        END AS is_paid_sanc,
+                        NTILE(10) OVER (ORDER BY s.pagerank DESC) AS decile_pr
+                    FROM features.supplier_network_risk AS s
+                    LEFT JOIN features.supplier_corporate_flags AS f ON f.cnpj = s.cnpj
+                )
+                SELECT
+                    COUNT(*) FILTER (WHERE decile_pr = 1),
+                    COUNT(*),
+                    AVG(is_paid_sanc) FILTER (WHERE decile_pr = 1),
+                    AVG(is_paid_sanc)
+                FROM ranked
+                """
+            ).fetchone()
+            if s_row and int(s_row[1] or 0) > 0:
+                top_n, base_n = int(s_row[0] or 0), int(s_row[1] or 0)
+                p_top = float(s_row[2] or 0.0) * 100.0
+                p_base = float(s_row[3] or 0.0) * 100.0
+                if p_base > 0.0:
+                    lift_p = round(p_top / p_base, 2)
+                    metrics.append(
+                        ModelBacktestMetric(
+                            model_label="PageRank (Rede Política)",
+                            target_label="Pagas já punidas (TCU/CEIS)",
+                            top_bucket_label="Top 10% PageRank",
+                            top_rate_pct=round(p_top, 1),
+                            base_rate_pct=round(p_base, 1),
+                            lift_multiple=lift_p,
+                            top_n=top_n,
+                            base_n=base_n,
+                            interpretation_ptbr=(
+                                f"Lift de {lift_p:.2f}× — PageRank mede alcance político "
+                                "(inclui grandes multinacionais), complementando os 9 alertas "
+                                "cadastrais."
+                            ).replace(".", ","),
+                        )
+                    )
+
+    return ModelBacktestSummary(metrics=metrics)
+
+
+def get_snapshot_freshness_date(settings: Settings) -> str | None:
+    """Return latest snapshot export or validation date formatted as `DD/MM/YYYY`."""
+    manager = DuckDBManager(settings.duckdb_path)
+    with manager.connect(read_only=True) as conn:
+        if _has_table(settings, "marts", "dim_published_metadata"):
+            row = conn.execute(
+                "SELECT MAX(exported_at) FROM marts.dim_published_metadata"
+            ).fetchone()
+            if row and row[0] is not None:
+                dt_val = row[0]
+                if hasattr(dt_val, "strftime"):
+                    return str(dt_val.strftime("%d/%m/%Y"))
+                raw = str(dt_val)[:10]
+                if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+                    return f"{raw[8:10]}/{raw[5:7]}/{raw[:4]}"
+        if _has_table(settings, "marts", "data_quality_checks"):
+            cols = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'marts' AND table_name = 'data_quality_checks'"
+                ).fetchall()
+            }
+            if "run_at" in cols:
+                row = conn.execute(
+                    "SELECT MAX(run_at) FROM marts.data_quality_checks"
+                ).fetchone()
+            elif "checked_at" in cols:
+                row = conn.execute(
+                    "SELECT MAX(checked_at) FROM marts.data_quality_checks"
+                ).fetchone()
+            else:
+                row = None
+            if row and row[0] is not None:
+                dt_val = row[0]
+                if hasattr(dt_val, "strftime"):
+                    return str(dt_val.strftime("%d/%m/%Y"))
+                raw = str(dt_val)[:10]
+                if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+                    return f"{raw[8:10]}/{raw[5:7]}/{raw[:4]}"
+    return None

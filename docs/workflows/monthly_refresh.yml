@@ -1,0 +1,56 @@
+# Template gratuito de atualização mensal (GitHub Actions + Streamlit Cloud)
+# Como ativar (3 cliques no GitHub — não podemos enviar para `.github/workflows/` via OAuth sem escopo `workflow`):
+# 1. Abra seu repositório no GitHub -> Add file -> Create new file
+# 2. Digite o caminho: `.github/workflows/monthly_refresh.yml`
+# 3. Cole este conteúdo e clique em "Commit changes"
+#
+# A partir daí, todo dia 5 de cada mês às 06:00 (BRT) — ou manualmente na aba Actions —
+# o GitHub atualiza sanções oficiais (OpenSanctions BR), clipping OSINT e lista de parlamentares
+# direto em `data/published/radar_emendas_web.duckdb`, e o Streamlit Cloud faz redeploy sozinho.
+
+name: Monthly Web Snapshot Refresh
+
+on:
+  schedule:
+    # Day 5 of every month at 09:00 UTC (06:00 BRT)
+    - cron: "0 9 5 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12 and sync dependencies
+        run: |
+          uv python install 3.12
+          uv sync --group dev
+
+      - name: Refresh volatile public sources on web snapshot
+        run: uv run radar-emendas refresh-web
+
+      - name: Verify snapshot sanity with Wave 5 tests
+        run: uv run pytest tests/test_wave5_investigation.py -q
+
+      - name: Commit and push updated snapshot if changed
+        run: |
+          if git diff --quiet -- data/published/radar_emendas_web.duckdb; then
+            echo "No snapshot changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/published/radar_emendas_web.duckdb
+          git commit -m "chore(data): monthly automated refresh of sanctions, OSINT, and legislature"
+          git push origin main

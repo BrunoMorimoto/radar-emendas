@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_TABLES: tuple[tuple[str, str], ...] = (
     ("marts", "dim_municipalities"),
     ("marts", "dim_municipality_idhm"),
+    ("marts", "dim_parliamentarians"),
     ("marts", "dim_companies"),
     ("marts", "dim_company_cnaes"),
     ("marts", "fct_supplier_campaign_matches"),

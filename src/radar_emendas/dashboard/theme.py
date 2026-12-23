@@ -40,9 +40,32 @@ header[data-testid="stHeader"],
 }
 
 .block-container {
-  padding-top: 1.4rem !important;
+  padding-top: 1.05rem !important;
   padding-bottom: 2.0rem !important;
   max-width: 1380px;
+}
+
+div[data-testid="stTextInput"] input {
+  background-color: var(--panel-2) !important;
+  border: 1px solid rgba(224, 90, 71, 0.40) !important;
+  border-radius: 8px !important;
+  color: var(--fg) !important;
+}
+
+div[data-testid="stTextInput"] input:focus {
+  border-color: #E05A47 !important;
+  box-shadow: 0 0 0 1px rgba(224, 90, 71, 0.35) !important;
+}
+
+[data-testid="stButtonGroup"] {
+  flex-wrap: wrap !important;
+  gap: 0.32rem !important;
+}
+
+[data-testid="stButtonGroup"] button {
+  padding: 0.34rem 0.72rem !important;
+  font-size: 0.84rem !important;
+  white-space: nowrap !important;
 }
 
 .re-brand {
@@ -244,23 +267,23 @@ header[data-testid="stHeader"],
   border: 1px solid var(--border);
   border-left: 3px solid var(--pix);
   border-radius: 10px;
-  padding: 0.85rem 1.1rem;
-  margin-bottom: 0.85rem;
+  padding: 0.58rem 0.95rem;
+  margin-bottom: 0.55rem;
 }
 
 .re-headline-title {
   font-family: 'Faustina', Georgia, serif;
-  font-size: 1.24rem;
+  font-size: 1.08rem;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.28;
   color: var(--fg);
   margin: 0;
 }
 
 .re-headline-sub {
-  font-size: 0.82rem;
+  font-size: 0.80rem;
   color: var(--fg-2);
-  margin-top: 0.25rem;
+  margin-top: 0.18rem;
 }
 
 .re-quote {
@@ -291,14 +314,14 @@ header[data-testid="stHeader"],
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.65rem;
-  margin-bottom: 0.85rem;
+  margin-bottom: 0.55rem;
 }
 
 .re-findings-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.65rem;
-  margin-bottom: 0.85rem;
+  margin-bottom: 0.55rem;
 }
 
 @media (max-width: 980px) {
@@ -306,6 +329,25 @@ header[data-testid="stHeader"],
   .re-findings-grid-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+@media (max-width: 640px) {
+  .re-findings-grid,
+  .re-findings-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.re-spotlight-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.72rem 0.85rem;
+  min-height: 158px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin-bottom: 0.35rem;
 }
 
 .re-finding-card {

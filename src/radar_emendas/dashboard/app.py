@@ -9,6 +9,7 @@ import streamlit as st
 from radar_emendas.analytics import (
     get_headline_findings,
     get_latest_quality_report,
+    get_snapshot_freshness_date,
     get_wave1_filter_options,
     search_entities,
 )
@@ -18,6 +19,7 @@ from radar_emendas.dashboard.views import (
     render_architecture_and_models_tab,
     render_causal_tab,
     render_municipalities_tab,
+    render_parliamentarian_dossier_panel,
     render_prescriptive_tab,
     render_quality_tab,
     render_suppliers_tab,
@@ -70,6 +72,7 @@ def _init_state_from_query_params() -> None:
     st.session_state["selected_uf"] = qp.get("uf") or None
     st.session_state["selected_ibge"] = qp.get("ibge") or None
     st.session_state["selected_cnpj"] = qp.get("cnpj") or None
+    st.session_state["selected_author"] = qp.get("author") or None
     year_qp = qp.get("year")
     st.session_state["selected_year"] = int(year_qp) if year_qp and year_qp.isdigit() else None
     st.session_state["_initialized_qp"] = True
@@ -83,6 +86,8 @@ def _sync_query_params() -> None:
         params["ibge"] = str(st.session_state["selected_ibge"])
     if st.session_state.get("selected_cnpj"):
         params["cnpj"] = str(st.session_state["selected_cnpj"])
+    if st.session_state.get("selected_author"):
+        params["author"] = str(st.session_state["selected_author"])
     if st.session_state.get("selected_year") is not None:
         params["year"] = str(st.session_state["selected_year"])
     st.query_params.from_dict(params)
@@ -114,10 +119,12 @@ def main() -> None:
             unsafe_allow_html=True,
         )
     with h_search:
+        if st.session_state.pop("_clear_quick_search", False):
+            st.session_state["cockpit_quick_search"] = ""
         query_text = st.text_input(
             "Busca rápida",
             value="",
-            placeholder="Buscar cidade, CNPJ ou parlamentar...",
+            placeholder="Consulte sua cidade, deputado, senador ou CNPJ...",
             label_visibility="collapsed",
             key="cockpit_quick_search",
         )
@@ -136,6 +143,7 @@ def main() -> None:
     if picked_tab and picked_tab != st.session_state.get("active_tab"):
         st.session_state["active_tab"] = picked_tab
         st.session_state["_synced_active_tab"] = picked_tab
+        st.session_state["selected_author"] = None
         _sync_query_params()
         st.rerun()
 
@@ -157,14 +165,20 @@ def main() -> None:
                     ):
                         if hit.entity_type == "municipality":
                             st.session_state["active_tab"] = "Para onde vai o dinheiro?"
+                            st.session_state["selected_author"] = None
                             st.session_state["selected_ibge"] = hit.entity_id
                             st.session_state["selected_uf"] = hit.uf
                         elif hit.entity_type == "supplier":
                             st.session_state["active_tab"] = "Quem recebe os contratos?"
+                            st.session_state["selected_author"] = None
                             st.session_state["selected_cnpj"] = hit.entity_id
                         else:
                             st.session_state["active_tab"] = "Para onde vai o dinheiro?"
-                            st.session_state["selected_uf"] = hit.uf
+                            st.session_state["selected_ibge"] = None
+                            st.session_state["selected_author"] = hit.entity_id
+                            if hit.uf:
+                                st.session_state["selected_uf"] = hit.uf
+                        st.session_state["_clear_quick_search"] = True
                         _sync_query_params()
                         st.rerun()
         else:
@@ -177,6 +191,7 @@ def main() -> None:
     selected_uf: str | None = st.session_state.get("selected_uf")
     selected_ibge: str | None = st.session_state.get("selected_ibge")
     selected_cnpj: str | None = st.session_state.get("selected_cnpj")
+    selected_author: str | None = st.session_state.get("selected_author")
 
     dq_dict = _cached_quality(str(settings.duckdb_path), str(settings.data_dir))
     dq_report = DataQualityReport.model_validate(dq_dict)
@@ -197,14 +212,17 @@ def main() -> None:
 
     active_tab = st.session_state.get("active_tab", TABS[0])
     if active_tab == "Para onde vai o dinheiro?":
-        render_municipalities_tab(
-            settings,
-            available_years=options.fiscal_years,
-            selected_year=selected_year,
-            selected_uf=selected_uf,
-            selected_ibge=selected_ibge,
-            findings=findings,
-        )
+        if selected_author:
+            render_parliamentarian_dossier_panel(settings, selected_author)
+        else:
+            render_municipalities_tab(
+                settings,
+                available_years=options.fiscal_years,
+                selected_year=selected_year,
+                selected_uf=selected_uf,
+                selected_ibge=selected_ibge,
+                findings=findings,
+            )
     elif active_tab == "Quem recebe os contratos?":
         render_suppliers_tab(settings, selected_cnpj=selected_cnpj)
     elif active_tab == "O dinheiro melhora a cidade?":
@@ -242,11 +260,14 @@ def main() -> None:
             f'<a href="{html.escape(AUTHOR_LINKEDIN_URL)}" target="_blank" '
             'style="color:#60A5FA;text-decoration:none;">LinkedIn</a>'
         )
+    fresh_date = get_snapshot_freshness_date(settings)
+    fresh_txt = f" · Atualizado em {fresh_date}" if fresh_date else ""
     st.markdown(
         '<div class="re-footer">'
         "<span>Fontes oficiais: Transferegov · CGU · IBGE · TSE · "
         "PNCP · Receita Federal · INEP · DATASUS · "
-        f"Base validada ({dq_report.passed_count}/{len(dq_report.checks)} checagens) · "
+        f"Base validada ({dq_report.passed_count}/{len(dq_report.checks)} checagens)"
+        f"{html.escape(fresh_txt)} · "
         f"Desenvolvido por <b>{html.escape(AUTHOR_NAME)}</b> "
         f"({' · '.join(footer_links)})</span>"
         f"<span>{html.escape(footer_note)}</span>"
