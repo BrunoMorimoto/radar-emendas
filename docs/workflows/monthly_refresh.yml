@@ -4,7 +4,7 @@
 # 2. Digite o caminho: `.github/workflows/monthly_refresh.yml`
 # 3. Cole este conteúdo e clique em "Commit changes"
 #
-# A partir daí, todo dia 5 de cada mês às 06:00 (BRT) — ou manualmente na aba Actions —
+# A partir daí, todo dia 10 de cada mês às 06:00 (BRT) — ou manualmente na aba Actions —
 # o GitHub atualiza sanções oficiais (OpenSanctions BR), clipping OSINT e lista de parlamentares
 # direto em `data/published/radar_emendas_web.duckdb`, e o Streamlit Cloud faz redeploy sozinho.
 
@@ -12,8 +12,8 @@ name: Monthly Web Snapshot Refresh
 
 on:
   schedule:
-    # Day 5 of every month at 09:00 UTC (06:00 BRT)
-    - cron: "0 9 5 * *"
+    # Day 10 of every month at 09:00 UTC (06:00 BRT) — captures MTE Lista Suja (days 6-9) & early-month CEIS
+    - cron: "0 9 10 * *"
   workflow_dispatch:
 
 permissions:

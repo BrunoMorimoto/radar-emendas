@@ -148,7 +148,7 @@ uv run radar-emendas refresh-web
 
 ### Atualização Mensal Gratuita (GitHub Actions)
 
-O repositório inclui o motor atômico [`refresh_cloud.py`](src/radar_emendas/processing/refresh_cloud.py) (comando `uv run radar-emendas refresh-web`) e o template pronto em [`docs/workflows/monthly_refresh.yml`](docs/workflows/monthly_refresh.yml) (`cron: "0 9 5 * *"`, todo dia 5 às 06:00 BRT, além de execução manual `workflow_dispatch`). Ele atualiza sanções oficiais (OpenSanctions BR), clipping OSINT (Google News RSS) e cadastro de parlamentares (Câmara/Senado) em cópia temporária, valida integridade e teto de `80 MB`, move atomicamente para `data/published/radar_emendas_web.duckdb` e exibe a data `Atualizado em DD/MM/AAAA` no rodapé do painel.
+O repositório inclui o motor atômico [`refresh_cloud.py`](src/radar_emendas/processing/refresh_cloud.py) (comando `uv run radar-emendas refresh-web`) e o template pronto em [`docs/workflows/monthly_refresh.yml`](docs/workflows/monthly_refresh.yml) (`cron: "0 9 10 * *"`, todo dia 10 às 06:00 BRT — após os lotes da Lista Suja do MTE nos dias 6–9 e picos do CEIS no início do mês — além de execução manual `workflow_dispatch`). Ele atualiza sanções oficiais (OpenSanctions BR), clipping OSINT (Google News RSS) e cadastro de parlamentares (Câmara/Senado) em cópia temporária, valida integridade e teto de `80 MB`, move atomicamente para `data/published/radar_emendas_web.duckdb` e exibe a data `Atualizado em DD/MM/AAAA` no rodapé do painel.
 
 ### Publicação no Streamlit Community Cloud
 
