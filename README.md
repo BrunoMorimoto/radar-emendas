@@ -5,6 +5,9 @@
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+> **Aplicação interativa no ar (Streamlit Cloud + DuckDB read-only):**
+> **[https://radar-emendas.streamlit.app/](https://radar-emendas.streamlit.app/)**
+
 **Por [Bruno Morimoto](https://www.linkedin.com/in/bruno-morimoto-329844250)** · [LinkedIn](https://www.linkedin.com/in/bruno-morimoto-329844250) · [GitHub](https://github.com/BrunoMorimoto/radar-emendas)
 
 Plataforma ponta a ponta de **engenharia de dados, detecção de anomalias, NLP em português, grafos societários, inferência causal e otimização prescritiva** construída sobre dados oficiais do orçamento público brasileiro (**Emendas Parlamentares e *Emendas Pix***, 2020–presente).
